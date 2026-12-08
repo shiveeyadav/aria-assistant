@@ -1,0 +1,167 @@
+const $ = s => document.querySelector(s);
+let token = localStorage.getItem('aria_token') || '';
+let S = null, chatId = null, busy = false, registering = false;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function md(s) {
+  const lines = esc(s).split('\n'); let out = '', list = null;
+  const inline = t => t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|\W)\*(\S.*?)\*(?=\W|$)/g, '$1<i>$2</i>').replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+  for (const l of lines) {
+    const m = l.match(/^\s*(?:[-*•]|(\d+)[.)])\s+(.*)/);
+    if (m) { const t = m[1] ? 'ol' : 'ul'; if (list !== t) { if (list) out += `</${list}>`; out += `<${t}>`; list = t; } out += `<li>${inline(m[2])}</li>`; continue; }
+    if (list) { out += `</${list}>`; list = null; }
+    if (l.trim()) out += `<p>${inline(l.replace(/^#+\s*/, ''))}</p>`;
+  }
+  if (list) out += `</${list}>`;
+  return out;
+}
+function toast(t) { const el = $('#toast'); el.textContent = t; el.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.add('hidden'), 3500); }
+
+async function api(path, opts = {}) {
+  const r = await fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401 && !path.startsWith('/login') && !path.startsWith('/register')) { logout(); throw new Error(j.error); }
+  if (!r.ok) throw new Error(j.error || 'Something went wrong');
+  return j;
+}
+
+// ---------- auth ----------
+$('#aSwitch').onclick = () => { registering = !registering; $('#aBtn').textContent = registering ? 'Create account' : 'Sign in'; $('#aSwitch').textContent = registering ? 'Have an account? Sign in' : 'New here? Create an account'; $('#aErr').textContent = ''; };
+$('#authForm').onsubmit = async e => {
+  e.preventDefault(); $('#aErr').textContent = '';
+  try {
+    const j = await api(registering ? '/register' : '/login', { body: { name: $('#aName').value, password: $('#aPass').value } });
+    token = j.token; localStorage.setItem('aria_token', token); boot();
+  } catch (err) { $('#aErr').textContent = err.message; }
+};
+function logout() { token = ''; localStorage.removeItem('aria_token'); $('#app').classList.add('hidden'); $('#auth').classList.remove('hidden'); }
+$('#logout').onclick = logout;
+
+async function boot() {
+  if (!token) return logout();
+  try { S = await api('/state'); } catch (e) { return; }
+  $('#auth').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#meName').textContent = S.name;
+  $('#aiBadge').classList.toggle('hidden', S.ai);
+  try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz && tz !== S.settings.timezone) S = await api('/settings', { body: { timezone: tz } }); } catch (e) {}
+  renderSide(); renderPanel();
+  const first = S.chats.find(c => !c.inbox) || S.chats[0];
+  if (first) openChat(first.id); else newChat();
+}
+
+// ---------- chats ----------
+function renderSide() {
+  $('#chatList').innerHTML = S.chats.map(c => `<a href="#" data-id="${c.id}" class="${c.id === chatId ? 'on' : ''} ${c.inbox ? 'inbox' : ''}"><span>${esc(c.title)}</span>${c.inbox ? '' : '<span class="x" data-del="' + c.id + '" title="Delete chat">×</span>'}</a>`).join('');
+}
+$('#chatList').onclick = async e => {
+  e.preventDefault();
+  const del = e.target.dataset.del;
+  if (del) { if (!confirm('Delete this chat?')) return; await api('/chats/' + del, { method: 'DELETE' }); S = await api('/state'); renderSide(); if (del === chatId) { const n = S.chats[0]; n ? openChat(n.id) : newChat(); } return; }
+  const a = e.target.closest('a'); if (a) { openChat(a.dataset.id); $('#app').classList.remove('show-side'); }
+};
+async function newChat() { const c = await api('/chats', { body: {} }); S = await api('/state'); chatId = c.id; renderSide(); renderMsgs({ messages: [], title: c.title }); }
+$('#newChat').onclick = () => { newChat(); $('#app').classList.remove('show-side'); };
+$('#menuBtn').onclick = () => $('#app').classList.toggle('show-side');
+
+async function openChat(id) {
+  chatId = id; renderSide();
+  const c = await api('/chats/' + id); renderMsgs(c);
+}
+const ACT = {
+  remember: a => `🧠 Remembered: ${a.fact}`, forget: () => '🧠 Forgot something', create_task: a => `✅ Added: ${a.title}${a.due ? ' · ' + when(a.due) : ''}`,
+  list_tasks: () => '📋 Checked your list', complete_task: () => '✔️ Marked done', log_expense: a => `💷 Logged ${money(a.amount)} · ${a.category}`,
+  spending_summary: () => '📊 Looked at your spending', request_approval: a => `✋ Needs your OK: ${a.title}`,
+};
+function actLine(tool, args) { const f = ACT[tool]; return `<div class="act ${tool === 'request_approval' ? 'ap' : ''}">${esc(f ? f(args || {}) : tool)}</div>`; }
+function renderMsgs(c) {
+  $('#chatTitle').textContent = c.title || 'Aria';
+  const box = $('#msgs');
+  if (!c.messages.length) {
+    box.innerHTML = `<div class="hello"><h3>Hi${S ? ' ' + esc(S.name) : ''}, what's on your plate?</h3>Tell me what you need to get done, what you spent, or something about you I should remember. I'll ask before sending or buying anything.</div>`;
+    $('#starters').innerHTML = ['Remind me to call mum tomorrow at 6pm', 'I spent £12 on lunch', 'Draft an email to my landlord about the broken heater', 'What do I have coming up?'].map(s => `<button>${esc(s)}</button>`).join('');
+  } else {
+    $('#starters').innerHTML = '';
+    box.innerHTML = c.messages.map(m => m.role === 'action' ? actLine(m.tool, m.args) : `<div class="msg ${m.role} ${m.error ? 'err' : ''}">${m.role === 'user' ? esc(m.content).replace(/\n/g, '<br>') : md(m.content)}</div>`).join('');
+  }
+  box.scrollTop = box.scrollHeight;
+}
+$('#starters').onclick = e => { if (e.target.tagName === 'BUTTON') { $('#input').value = e.target.textContent; sendMsg(); } };
+
+const input = $('#input');
+input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; });
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !matchMedia('(pointer:coarse)').matches) { e.preventDefault(); sendMsg(); } });
+$('#composer').onsubmit = e => { e.preventDefault(); sendMsg(); };
+
+async function sendMsg() {
+  const text = input.value.trim(); if (!text || busy) return;
+  busy = true; $('#sendBtn').disabled = true; input.value = ''; input.style.height = 'auto'; $('#starters').innerHTML = '';
+  const box = $('#msgs'); box.querySelector('.hello')?.remove();
+  box.insertAdjacentHTML('beforeend', `<div class="msg user">${esc(text).replace(/\n/g, '<br>')}</div><div class="typing" id="typing">Aria is working<span>.</span><span>.</span><span>.</span></div>`);
+  box.scrollTop = box.scrollHeight;
+  try {
+    const r = await api('/chats/' + chatId + '/send', { body: { text } });
+    $('#typing')?.remove();
+    for (const ev of r.events) box.insertAdjacentHTML('beforeend', ev.type === 'action' ? actLine(ev.tool, ev.args) : `<div class="msg assistant ${ev.error ? 'err' : ''}">${md(ev.text)}</div>`);
+    S = r.state; renderSide(); renderPanel();
+    $('#chatTitle').textContent = S.chats.find(c => c.id === chatId)?.title || 'Aria';
+    if (r.events.some(e => e.tool === 'request_approval')) { showTab('approvals'); if (innerWidth <= 1000) toast('Something needs your OK — open Approvals'); }
+  } catch (e) { $('#typing')?.remove(); toast(e.message); input.value = text; }
+  busy = false; $('#sendBtn').disabled = false; box.scrollTop = box.scrollHeight; input.focus();
+}
+
+// ---------- panel ----------
+const money = n => new Intl.NumberFormat(undefined, { style: 'currency', currency: (S && S.settings.currency) || 'GBP' }).format(n || 0);
+function when(iso) { const d = new Date(iso); if (isNaN(d)) return ''; const t = new Date(); const tm = new Date(t); tm.setDate(t.getDate() + 1);
+  const day = d.toDateString() === t.toDateString() ? 'Today' : d.toDateString() === tm.toDateString() ? 'Tomorrow' : d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  return day + ', ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); }
+
+function showTab(name) {
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('hidden', t.id !== 'tab-' + name));
+}
+$('.tabs').onclick = e => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); };
+document.querySelector('.bottom').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.querySelectorAll('.bottom button').forEach(x => x.classList.toggle('on', x === b));
+  const v = b.dataset.view; $('#app').classList.toggle('show-panel', v !== 'chat'); if (v !== 'chat') showTab(v);
+};
+
+function renderPanel() {
+  const open = S.tasks.filter(t => !t.done).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+  const done = S.tasks.filter(t => t.done);
+  const nowIso = new Date().toISOString();
+  $('#taskList').innerHTML = [...open, ...done].map(t => `<li class="${t.done ? 'done' : ''}"><button class="chk" data-task="${t.id}" data-done="${t.done ? 0 : 1}" aria-label="Toggle done"></button><div class="grow">${esc(t.title)}${t.due ? `<small class="${!t.done && t.due < nowIso ? 'late' : 'due'}">${when(t.due)}</small>` : ''}${t.notes ? `<small>${esc(t.notes)}</small>` : ''}</div><button class="del" data-deltask="${t.id}" aria-label="Delete">×</button></li>`).join('') || '<li class="empty">Nothing coming up. Tell Aria what you need to do.</li>';
+
+  const pend = S.approvals.filter(a => a.status === 'pending');
+  $('#apCount').textContent = pend.length || '';
+  $('#apList').innerHTML = S.approvals.map(a => `<li class="ap"><span class="kind">${esc(a.kind.toUpperCase())}</span><b>${esc(a.title)}</b>${a.to ? `<span class="meta">To: ${esc(a.to)}</span>` : ''}${a.subject ? `<span class="meta">Subject: ${esc(a.subject)}</span>` : ''}${a.amount != null ? `<span class="meta">Amount: ${money(a.amount)}</span>` : ''}
+    ${a.status === 'pending' ? `<textarea data-body="${a.id}">${esc(a.body)}</textarea><div class="btns"><button class="no" data-ap="${a.id}" data-ok="0">Decline</button><button class="yes" data-ap="${a.id}" data-ok="1">Approve</button></div>` : `<div class="meta">${esc(a.body).slice(0, 220)}</div><span class="st ${a.status}">${a.status === 'approved' ? 'Approved' : 'Declined'}</span>`}</li>`).join('') || '<li class="empty">Nothing waiting. When Aria drafts an email, message or purchase, it shows up here for your OK.</li>';
+
+  const m = S.money, cats = Object.entries(m.by_category).sort((a, b) => b[1] - a[1]), max = cats[0]?.[1] || 1;
+  $('#moneyTotal').innerHTML = `${money(m.total)}<small>spent in the last 30 days</small>`;
+  $('#moneyBars').innerHTML = cats.map(([k, v]) => `<div class="bar"><div><span>${esc(k)}</span><span>${money(v)}</span></div><span class="t" style="width:${Math.max(3, v / max * 100)}%"></span></div>`).join('');
+  $('#expList').innerHTML = S.expenses.map(e => `<li><div class="grow">${money(e.amount)} · ${esc(e.category)}${e.note ? `<small>${esc(e.note)}</small>` : ''}<small>${esc(e.date)}</small></div><button class="del" data-delexp="${e.id}" aria-label="Delete">×</button></li>`).join('') || '<li class="empty">Tell Aria what you spend, like "£4 coffee", and it adds up here.</li>';
+
+  $('#memList').innerHTML = S.memory.slice().reverse().map(x => `<li><div class="grow">${esc(x.text)}</div><button class="del" data-delmem="${x.id}" aria-label="Forget">×</button></li>`).join('') || '<li class="empty">Nothing yet. Aria saves facts you share, like your partner\'s name or your gym days.</li>';
+
+  if (S.notifications.length) { toast('⏰ ' + S.notifications.map(n => n.text).join(' · ')); api('/notifications/read', { body: {} }).catch(() => {}); if (chatId) { const ib = S.chats.find(c => c.inbox); if (ib && ib.id === chatId) openChat(chatId); } renderSide(); }
+}
+
+document.getElementById('panel').addEventListener('click', async e => {
+  const d = e.target.dataset;
+  try {
+    if (d.task) S = await api('/tasks/' + d.task, { body: { done: d.done === '1' } });
+    else if (d.deltask) S = await api('/tasks/' + d.deltask, { method: 'DELETE' });
+    else if (d.delexp) S = await api('/expenses/' + d.delexp, { method: 'DELETE' });
+    else if (d.delmem) S = await api('/memory/' + d.delmem, { method: 'DELETE' });
+    else if (d.ap) { const body = document.querySelector(`[data-body="${d.ap}"]`)?.value; S = await api('/approvals/' + d.ap, { body: { approve: d.ok === '1', body } }); toast(d.ok === '1' ? 'Approved' : 'Declined'); }
+    else return;
+    renderPanel();
+  } catch (err) { toast(err.message); }
+});
+$('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#taskTitle').value.trim(); if (!title) return; const v = $('#taskDue').value; S = await api('/tasks', { body: { title, due: v ? new Date(v).toISOString() : undefined } }); $('#taskTitle').value = ''; $('#taskDue').value = ''; renderPanel(); };
+$('#memForm').onsubmit = async e => { e.preventDefault(); const text = $('#memText').value.trim(); if (!text) return; S = await api('/memory', { body: { text } }); $('#memText').value = ''; renderPanel(); };
+
+setInterval(async () => { if (!token || busy || document.hidden) return; try { S = await api('/state'); renderPanel(); } catch (e) {} }, 30000);
+boot();

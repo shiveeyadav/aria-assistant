@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F2F4F1">
+<title>Aria — your personal agent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="auth" class="auth hidden">
+  <form id="authForm" class="auth-card">
+    <div class="mark">a</div>
+    <h1>Aria</h1>
+    <p class="sub">A personal agent that remembers, reminds and gets things done — with your OK.</p>
+    <input id="aName" autocomplete="username" placeholder="Username" required>
+    <input id="aPass" type="password" autocomplete="current-password" placeholder="Password" required>
+    <button type="submit" id="aBtn">Sign in</button>
+    <button type="button" id="aSwitch" class="link">New here? Create an account</button>
+    <p id="aErr" class="err"></p>
+  </form>
+</div>
+
+<div id="app" class="app hidden">
+  <aside class="side" id="side">
+    <div class="brand"><div class="mark sm">a</div><b>Aria</b></div>
+    <button id="newChat" class="new">New chat</button>
+    <nav id="chatList" class="chats"></nav>
+    <div class="me"><span id="meName"></span><button id="logout" class="link">Sign out</button></div>
+  </aside>
+
+  <main class="main" id="mainPane">
+    <header class="top">
+      <button id="menuBtn" class="icon only-m" aria-label="Chats">☰</button>
+      <h2 id="chatTitle">Aria</h2>
+      <span id="aiBadge" class="badge hidden">AI key missing</span>
+    </header>
+    <section id="msgs" class="msgs"></section>
+    <div id="starters" class="starters"></div>
+    <form id="composer" class="composer">
+      <textarea id="input" rows="1" placeholder="Message Aria…" autocomplete="off"></textarea>
+      <button id="sendBtn" aria-label="Send">↑</button>
+    </form>
+  </main>
+
+  <aside class="panel" id="panel">
+    <div class="tabs" role="tablist">
+      <button data-tab="upcoming" class="on">Upcoming</button>
+      <button data-tab="approvals">Approvals <i id="apCount"></i></button>
+      <button data-tab="money">Money</button>
+      <button data-tab="memory">Memory</button>
+    </div>
+    <div id="tab-upcoming" class="tab">
+      <form id="taskForm" class="row"><input id="taskTitle" placeholder="Add a to-do"><input id="taskDue" type="datetime-local"><button>Add</button></form>
+      <ul id="taskList" class="list"></ul>
+    </div>
+    <div id="tab-approvals" class="tab hidden"><ul id="apList" class="list"></ul></div>
+    <div id="tab-money" class="tab hidden">
+      <div id="moneyTotal" class="total"></div>
+      <div id="moneyBars" class="bars"></div>
+      <h4>Recent</h4>
+      <ul id="expList" class="list"></ul>
+    </div>
+    <div id="tab-memory" class="tab hidden">
+      <p class="hint">What Aria knows about you. Remove anything you don't want kept.</p>
+      <form id="memForm" class="row"><input id="memText" placeholder="Tell Aria something to remember"><button>Save</button></form>
+      <ul id="memList" class="list"></ul>
+    </div>
+  </aside>
+
+  <nav class="bottom only-m">
+    <button data-view="chat" class="on">Chat</button>
+    <button data-view="upcoming">Upcoming</button>
+    <button data-view="approvals">Approvals</button>
+    <button data-view="money">Money</button>
+    <button data-view="memory">Memory</button>
+  </nav>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="/app.js"></script>
+</body>
+</html>

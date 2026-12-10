@@ -10,7 +10,7 @@ const CANDIDATES = [process.env.CHROME_PATH, '/usr/bin/chromium', '/usr/bin/chro
 const CHROME = CANDIDATES.find(p => { try { return fs.existsSync(p); } catch (e) { return false; } });
 const IDLE_MS = 15 * 60e3;
 
-let proc = null, ws = null, ready = null, seq = 0;
+let proc = null, ws = null, ready = null, seq = 0, profDir = null;
 const waiting = new Map(), listeners = new Set(), tabs = new Map(); // user -> {target, session, used}
 
 function available() { return !!CHROME && typeof WebSocket === 'function'; }
@@ -19,7 +19,8 @@ function start(dataDir) {
   if (ready) return ready;
   ready = new Promise((ok, bad) => {
     if (!available()) return bad(new Error('No Chrome on this server'));
-    const prof = path.join(dataDir, 'chrome-profile'); fs.mkdirSync(prof, { recursive: true });
+    // Fresh profile in /tmp each launch: a profile left on the persistent disk by an old container is locked and makes Chrome quit.
+    const prof = profDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'aria-chrome-'));
     proc = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
       '--remote-debugging-port=0', '--window-size=1280,900', '--lang=en-GB', `--user-data-dir=${prof}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
     let buf = '', done = false;
@@ -48,6 +49,7 @@ function start(dataDir) {
 function stop() {
   try { proc && proc.kill('SIGKILL'); } catch (e) {}
   try { ws && ws.close(); } catch (e) {}
+  if (profDir) { const d = profDir; profDir = null; setTimeout(() => fs.rm(d, { recursive: true, force: true }, () => {}), 2000); }
   proc = null; ws = null; ready = null; tabs.clear();
   for (const w of waiting.values()) w.bad(new Error('Browser closed')); waiting.clear();
 }
@@ -62,7 +64,7 @@ function cdp(method, params = {}, sessionId, ms = 30000) {
 }
 
 async function tab(user, dataDir) {
-  await start(dataDir);
+  try { await start(dataDir); } catch (e) { stop(); await new Promise(r => setTimeout(r, 500)); await start(dataDir); }
   let t = tabs.get(user);
   if (!t) {
     const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });

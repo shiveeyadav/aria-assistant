@@ -101,11 +101,12 @@ async function runTool(u, name, a) {
     case 'browser_open': case 'browser_click': case 'browser_type': case 'browser_scroll': case 'browser_back': {
       if (!browser.available()) return { error: 'The browser is not installed on this server.' };
       try {
-        const r = name === 'browser_open' ? await browser.open(u.name, DATA_DIR, String(a.url || ''))
-          : name === 'browser_click' ? await browser.click(u.name, DATA_DIR, a.n)
-          : name === 'browser_type' ? await browser.type(u.name, DATA_DIR, a.n, String(a.text || ''), !!a.submit)
-          : name === 'browser_scroll' ? await browser.scroll(u.name, DATA_DIR, a.direction)
-          : await browser.back(u.name, DATA_DIR);
+        const go = () => name === 'browser_open' ? browser.open(u.name, DATA_DIR, String(a.url || ''))
+          : name === 'browser_click' ? browser.click(u.name, DATA_DIR, a.n)
+          : name === 'browser_type' ? browser.type(u.name, DATA_DIR, a.n, String(a.text || ''), !!a.submit)
+          : name === 'browser_scroll' ? browser.scroll(u.name, DATA_DIR, a.direction)
+          : browser.back(u.name, DATA_DIR);
+        let r; try { r = await go(); } catch (e) { if (!/closed|not running/i.test(e.message)) throw e; browser.stop(); r = await go(); }
         if (r.elements) r.elements = r.elements.join('\n');
         return r;
       } catch (e) { return { error: 'Browser: ' + e.message }; }

@@ -74,17 +74,19 @@ const ACT = {
   remember: a => `🧠 Remembered: ${a.fact}`, forget: () => '🧠 Forgot something', create_task: a => `✅ Added: ${a.title}${a.due ? ' · ' + when(a.due) : ''}`,
   list_tasks: () => '📋 Checked your list', complete_task: () => '✔️ Marked done', log_expense: a => `💷 Logged ${money(a.amount)} · ${a.category}`,
   spending_summary: () => '📊 Looked at your spending', request_approval: a => `✋ Needs your OK: ${a.title}`,
+  web_search: a => `🔎 Searched: ${a.query}`, open_webpage: a => `📄 Read ${a.url}`, gmail_search: a => `📬 Checked Gmail: ${a.query}`, gmail_read: () => '📧 Read an email',
+  browser_open: a => `🌐 Opened ${a.url}`, browser_click: a => `👆 Clicked ${a.n}`, browser_type: a => `⌨️ Typed "${a.text}"${a.submit ? ' and pressed Enter' : ''}`, browser_scroll: a => `↕️ Scrolled ${a.direction}`, browser_back: () => '↩️ Went back',
 };
-function actLine(tool, args) { const f = ACT[tool]; return `<div class="act ${tool === 'request_approval' ? 'ap' : ''}">${esc(f ? f(args || {}) : tool)}</div>`; }
+function actLine(tool, args, shot) { const f = ACT[tool]; return `<div class="act ${tool === 'request_approval' ? 'ap' : ''}">${esc(f ? f(args || {}) : tool)}</div>` + (shot ? `<a class="shot" href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="Screenshot of the page Aria opened" loading="lazy"></a>` : ''); }
 function renderMsgs(c) {
   $('#chatTitle').textContent = c.title || 'Aria';
   const box = $('#msgs');
   if (!c.messages.length) {
     box.innerHTML = `<div class="hello"><h3>Hi${S ? ' ' + esc(S.name) : ''}, what's on your plate?</h3>Tell me what you need to get done, what you spent, or something about you I should remember. I'll ask before sending or buying anything.</div>`;
-    $('#starters').innerHTML = ['Remind me to call mum tomorrow at 6pm', 'I spent £12 on lunch', 'Draft an email to my landlord about the broken heater', 'What do I have coming up?'].map(s => `<button>${esc(s)}</button>`).join('');
+    $('#starters').innerHTML = ['Any unread emails today?', 'Open bbc.co.uk and tell me the top story', 'Remind me to call mum tomorrow at 6pm', 'Draft an email to my landlord about the broken heater'].map(s => `<button>${esc(s)}</button>`).join('');
   } else {
     $('#starters').innerHTML = '';
-    box.innerHTML = c.messages.map(m => m.role === 'action' ? actLine(m.tool, m.args) : `<div class="msg ${m.role} ${m.error ? 'err' : ''}">${m.role === 'user' ? esc(m.content).replace(/\n/g, '<br>') : md(m.content)}</div>`).join('');
+    box.innerHTML = c.messages.map(m => m.role === 'action' ? actLine(m.tool, m.args, m.shot) : `<div class="msg ${m.role} ${m.error ? 'err' : ''}">${m.role === 'user' ? esc(m.content).replace(/\n/g, '<br>') : md(m.content)}</div>`).join('');
   }
   box.scrollTop = box.scrollHeight;
 }
@@ -104,7 +106,7 @@ async function sendMsg() {
   try {
     const r = await api('/chats/' + chatId + '/send', { body: { text } });
     $('#typing')?.remove();
-    for (const ev of r.events) box.insertAdjacentHTML('beforeend', ev.type === 'action' ? actLine(ev.tool, ev.args) : `<div class="msg assistant ${ev.error ? 'err' : ''}">${md(ev.text)}</div>`);
+    for (const ev of r.events) box.insertAdjacentHTML('beforeend', ev.type === 'action' ? actLine(ev.tool, ev.args, ev.shot) : `<div class="msg assistant ${ev.error ? 'err' : ''}">${md(ev.text)}</div>`);
     S = r.state; renderSide(); renderPanel();
     $('#chatTitle').textContent = S.chats.find(c => c.id === chatId)?.title || 'Aria';
     if (r.events.some(e => e.tool === 'request_approval')) { showTab('approvals'); if (innerWidth <= 1000) toast('Something needs your OK — open Approvals'); }

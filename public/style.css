@@ -111,3 +111,6 @@ h4{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:600}
 }
 .bottom{position:fixed;left:0;right:0;bottom:0;height:56px;background:#fff;border-top:1px solid var(--line);z-index:5;display:none;padding-bottom:env(safe-area-inset-bottom)}
 .bottom button{flex:1;font-size:12px;color:var(--muted)} .bottom button.on{color:var(--teal);font-weight:700}
+
+.shot{align-self:flex-start;display:block;max-width:min(460px,90%);border-radius:10px;overflow:hidden;border:1px solid #0002;box-shadow:0 2px 8px #0001}
+.shot img{display:block;width:100%;height:auto}

@@ -23,9 +23,12 @@ No dependencies. Run it with `node server.js`.
 ## Roadmap
 Gmail and Calendar connectors (send approved emails for real), web search, voice, a WhatsApp channel, and a daily morning brief.
 
-## Web and Gmail
+## Web, browser and Gmail
 
-Aria can search the web (`web_search`) and read pages (`open_webpage`) with no setup.
+Aria can search the web (`web_search`), read pages (`open_webpage`) and drive her own headless Chrome
+(`browser_open`, `browser_click`, `browser_type`, `browser_scroll`, `browser_back`) with no setup —
+the Docker image installs Chromium and she talks to it over the DevTools protocol. Each browser step
+shows the user a screenshot. The browser runs on the server, so it is not signed in to the user's accounts.
 
 Gmail (read inbox, send emails the user approves) needs a Google OAuth client:
 

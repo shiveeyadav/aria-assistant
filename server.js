@@ -4,6 +4,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const browser = require('./browser');
 
 const PORT = +process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -71,6 +72,15 @@ const TOOLS = [
     parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
   { name: 'open_webpage', description: 'Open a web page (http/https URL) and read its text. Use after web_search, or when the user gives a link.',
     parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
+  { name: 'browser_open', description: 'Open a website in your own Chrome browser and look at it. Returns the page text, a numbered list of links/buttons/fields, and a screenshot the user sees. Use it to look things up on real sites, compare prices, check bookings, fill forms. The browser is on Aria\'s server, so it is not signed in to the user\'s accounts.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
+  { name: 'browser_click', description: 'Click a numbered link or button on the page open in your browser (numbers come from the last browser result).',
+    parameters: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'] } },
+  { name: 'browser_type', description: 'Type text into a numbered field in your browser. Set submit true to press Enter (e.g. to search). Never type passwords or card details.',
+    parameters: { type: 'object', properties: { n: { type: 'number' }, text: { type: 'string' }, submit: { type: 'boolean' } }, required: ['n', 'text'] } },
+  { name: 'browser_scroll', description: 'Scroll the page in your browser up or down to see more.',
+    parameters: { type: 'object', properties: { direction: { type: 'string', enum: ['down', 'up'] } }, required: ['direction'] } },
+  { name: 'browser_back', description: 'Go back to the previous page in your browser.', parameters: { type: 'object', properties: {} } },
   { name: 'gmail_search', description: 'Search the user\'s Gmail (only if Gmail is connected). Uses Gmail search syntax, e.g. "is:unread", "from:amazon newer_than:7d", "subject:invoice". Returns sender, subject, date, snippet and id.',
     parameters: { type: 'object', properties: { query: { type: 'string' }, max: { type: 'number', description: 'How many, default 10, max 25' } }, required: ['query'] } },
   { name: 'gmail_read', description: 'Read one email in full by its id (from gmail_search).',
@@ -88,6 +98,18 @@ async function runTool(u, name, a) {
   switch (name) {
     case 'web_search': return webSearch(String(a.query || ''));
     case 'open_webpage': return openPage(String(a.url || ''));
+    case 'browser_open': case 'browser_click': case 'browser_type': case 'browser_scroll': case 'browser_back': {
+      if (!browser.available()) return { error: 'The browser is not installed on this server.' };
+      try {
+        const r = name === 'browser_open' ? await browser.open(u.name, DATA_DIR, String(a.url || ''))
+          : name === 'browser_click' ? await browser.click(u.name, DATA_DIR, a.n)
+          : name === 'browser_type' ? await browser.type(u.name, DATA_DIR, a.n, String(a.text || ''), !!a.submit)
+          : name === 'browser_scroll' ? await browser.scroll(u.name, DATA_DIR, a.direction)
+          : await browser.back(u.name, DATA_DIR);
+        if (r.elements) r.elements = r.elements.join('\n');
+        return r;
+      } catch (e) { return { error: 'Browser: ' + e.message }; }
+    }
     case 'gmail_search': return gmailSearch(u, String(a.query || ''), Math.min(25, +a.max || 10));
     case 'gmail_read': return gmailRead(u, String(a.id || ''));
     case 'remember': {
@@ -220,7 +242,7 @@ function systemPrompt(u) {
   return [
     `You are Aria, ${u.name}'s personal AI agent. You don't just answer — you get things done: keep track of their life, remember what matters, manage to-dos and reminders, track spending, and prepare emails, messages, bookings and purchases for their approval.`,
     `Talk like a capable friend texting: warm, short, plain. Use the user's language. Use markdown lists only when they help.`,
-    `You can search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
+    `You have your own Chrome browser (browser_open, browser_click, browser_type, browser_scroll, browser_back): use it when a site needs clicking, searching or forms, or when the user asks you to open a site — the user sees a screenshot of each step. Never enter passwords, card numbers or personal IDs; for payments or sign-ups prepare everything and use request_approval. You can also search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
     `Rules: When the user shares a lasting fact about themselves, save it with remember. When they mention something to do or a time, create a task. When they mention spending, log it. For any action in the world (send, buy, book, pay, post), use request_approval with a complete draft, then tell them it is waiting for their tap. Never pretend you sent, bought or booked something. If you need a detail (recipient, date, amount), ask one short question.`,
     `Now: ${new Date().toLocaleString('en-GB', { timeZone: u.settings.timezone, dateStyle: 'full', timeStyle: 'short' })} (${u.settings.timezone}). Currency: ${u.settings.currency}.`,
     `What you know about ${u.name} (memory, with ids):\n${u.memory.map(m => `- [${m.id}] ${m.text}`).join('\n') || '- nothing yet'}`,
@@ -271,9 +293,10 @@ async function agent(u, chat, userText) {
     for (const c of calls) {
       let args = {}; try { args = JSON.parse(c.function.arguments || '{}'); } catch (e) {}
       const out = await runTool(u, c.function.name, args);
-      events.push({ type: 'action', tool: c.function.name, args, result: out });
-      chat.messages.push({ role: 'action', tool: c.function.name, args, at: now() });
-      msgs.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(out) });
+      const shotUrl = out && out.screenshot;
+      events.push({ type: 'action', tool: c.function.name, args, shot: shotUrl, result: shotUrl ? { url: out.url, title: out.title } : out });
+      chat.messages.push({ role: 'action', tool: c.function.name, args, shot: shotUrl, at: now() });
+      msgs.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(out).slice(0, 14000) });
     }
   }
   const reply = 'I did a few steps but ran out of room to finish. Tell me what to do next.';
@@ -329,9 +352,10 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   try {
+    let m0;
     if (p.startsWith('/api/')) {
       const b = req.method === 'POST' ? await body(req) : {};
-      if (p === '/api/health') return send(res, 200, { ok: true, ai: !!MM_KEY, model: MM_MODEL });
+      if (p === '/api/health') return send(res, 200, { ok: true, ai: !!MM_KEY, model: MM_MODEL, browser: browser.available() });
       if (p === '/api/register' || p === '/api/login') {
         const name = String(b.name || '').trim().toLowerCase(), pw = String(b.password || '');
         if (!/^[a-z0-9_.-]{3,24}$/.test(name) || pw.length < 6) return send(res, 400, { error: 'Username 3-24 letters/numbers, password at least 6 characters' });
@@ -343,6 +367,11 @@ const server = http.createServer(async (req, res) => {
         const u = db.users[name];
         if (!u || hash(pw, u.salt) !== u.pass) return send(res, 401, { error: 'Wrong username or password' });
         return send(res, 200, { token: u.token });
+      }
+      if ((m0 = p.match(/^\/api\/shots\/([a-z0-9_.-]+-[0-9a-f]{12}\.jpg)$/))) {
+        const f = path.join(DATA_DIR, 'shots', m0[1]);
+        if (!fs.existsSync(f)) return send(res, 404, { error: 'gone' });
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); return fs.createReadStream(f).pipe(res);
       }
       if (p === '/api/google/callback') {
         const st = oauthStates.get(url.searchParams.get('state') || ''); oauthStates.delete(url.searchParams.get('state') || '');

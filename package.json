@@ -1,1 +1,14 @@
-{ "name": "aria-assistant", "version": "0.1.0", "private": true, "description": "Aria: a Muse-style personal AI agent powered by MiniMax", "main": "server.js", "scripts": { "start": "node server.js" }, "engines": { "node": ">=18" } }
+{
+  "name": "aria-assistant",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Aria: a Muse-style personal AI agent powered by MiniMax",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "if command -v apt-get >/dev/null 2>&1 && [ \"$(id -u)\" = 0 ]; then apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-color-emoji fonts-liberation && rm -rf /var/lib/apt/lists/*; else echo 'skip chromium install'; fi"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -157,6 +157,9 @@ function renderPanel() {
   $('#dStatus').textContent = on ? 'Connected. Ask things like "open my Amazon orders" and Aria uses your Chrome, signed in as you.' : dv.length ? 'Helper added but not online. Open Chrome on that computer.' : 'Let Aria use your own Chrome, where you are already signed in to your sites.';
   $('#dList').innerHTML = dv.map(d => `<li><div class="grow">${esc(d.name)}<small class="${d.online ? 'due' : 'late'}">${d.online ? 'Online' : 'Offline'}</small></div>${d.online ? `<button class="chip" data-dtest="1">Test</button>` : ''}<button class="del" data-drm="${d.id}" aria-label="Remove">×</button></li>`).join('');
 
+  $('#briefOn').checked = S.settings.briefing !== false;
+  $('#briefOn').onchange = async e => { try { S = await api('/settings', { body: { briefing: e.target.checked } }); toast(e.target.checked ? 'Morning briefing on' : 'Morning briefing off'); } catch (err) { toast(err.message); } };
+
   $('#memList').innerHTML = S.memory.slice().reverse().map(x => `<li><div class="grow">${esc(x.text)}</div><button class="del" data-delmem="${x.id}" aria-label="Forget">×</button></li>`).join('') || '<li class="empty">Nothing yet. Aria saves facts you share, like your partner\'s name or your gym days.</li>';
 
   if (S.notifications.length) { toast('⏰ ' + S.notifications.map(n => n.text).join(' · ')); api('/notifications/read', { body: {} }).catch(() => {}); if (chatId) { const ib = S.chats.find(c => c.inbox); if (ib && ib.id === chatId) openChat(chatId); } renderSide(); }

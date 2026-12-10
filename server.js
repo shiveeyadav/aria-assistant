@@ -346,6 +346,46 @@ function inbox(u) {
   if (!c) { c = { id: id(), title: 'From Aria', inbox: true, messages: [], updated: now() }; u.chats[c.id] = c; }
   return c;
 }
+// ---------- morning briefing (8:00 in the user's time zone) ----------
+function localParts(tz, d = new Date()) {
+  const f = new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false });
+  const p = Object.fromEntries(f.formatToParts(d).map(x => [x.type, x.value]));
+  return { day: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) % 24 };
+}
+async function briefing(u) {
+  const tz = u.settings.timezone, today = localParts(tz).day, yday = localParts(tz, new Date(Date.now() - 864e5)).day;
+  const dueToday = u.tasks.filter(t => !t.done && t.due && localParts(tz, new Date(t.due)).day === today);
+  const overdue = u.tasks.filter(t => !t.done && t.due && Date.parse(t.due) < Date.now() && localParts(tz, new Date(t.due)).day < today);
+  const spent = u.expenses.filter(e => e.date === yday).reduce((s, e) => s + e.amount, 0);
+  const cur = { GBP: '£', USD: '$', EUR: '€', INR: '₹' }[u.settings.currency] || u.settings.currency + ' ';
+  const lines = [`☀️ **Good morning${u.name ? ', ' + u.name : ''}!** Here is your day.`];
+  lines.push(dueToday.length ? `**Today:**\n` + dueToday.map(t => `- ${t.title} · ${new Date(t.due).toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' })}`).join('\n') : 'Nothing scheduled today.');
+  if (overdue.length) lines.push(`**Still open from before:**\n` + overdue.slice(0, 5).map(t => `- ${t.title}`).join('\n'));
+  if (spent) lines.push(`Yesterday you spent **${cur}${spent.toFixed(2)}**.`);
+  if (u.google) {
+    try { const r = await gmailSearch(u, 'is:unread newer_than:1d', 5);
+      if (r.emails && r.emails.length) lines.push(`**New unread email:**\n` + r.emails.map(m => `- ${m.from.replace(/<.*>/, '').trim()}: ${m.subject}`).join('\n'));
+    } catch (e) {}
+  }
+  lines.push('Tell me what you want to get done and I will help.');
+  return lines.join('\n\n');
+}
+setInterval(async () => {
+  let changed = false;
+  for (const u of Object.values(db.users)) {
+    if (u.settings.briefing === false) continue;
+    const { day, hour } = localParts(u.settings.timezone);
+    if (hour !== 8 || u.briefDay === day) continue;
+    u.briefDay = day; changed = true;
+    try {
+      const text = await briefing(u), c = inbox(u);
+      c.messages.push({ role: 'assistant', content: text, at: now() }); c.updated = now();
+      u.notifications.push({ id: id(), text: 'Your morning briefing is ready', at: now(), read: false });
+    } catch (e) { console.error('briefing', e.message); }
+  }
+  if (changed) save();
+}, 60000);
+
 setInterval(() => {
   const t0 = Date.now(); let changed = false;
   for (const u of Object.values(db.users)) {
@@ -419,6 +459,7 @@ const server = http.createServer(async (req, res) => {
           for (const n of names) if (db.users[n]) { removeUserFiles(n); delete db.users[n]; gone.push(n); }
           save(); return send(res, 200, { deleted: gone });
         }
+        if (p === '/api/admin/brief' && req.method === 'POST') { const x = db.users[String(b.name || '')]; if (!x) return send(res, 404, { error: 'No such user' }); return send(res, 200, { text: await briefing(x) }); }
         return send(res, 404, { error: 'Unknown' });
       }
       if (p === '/api/agent/pair' && req.method === 'POST') {
@@ -469,6 +510,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/state') return send(res, 200, state(u));
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();
+        if (typeof b.briefing === 'boolean') u.settings.briefing = b.briefing;
         if (b.timezone) { try { new Date().toLocaleString('en', { timeZone: b.timezone }); u.settings.timezone = b.timezone; } catch (e) {} }
         save(); return send(res, 200, state(u));
       }

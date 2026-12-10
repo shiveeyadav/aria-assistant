@@ -469,6 +469,7 @@ const server = http.createServer(async (req, res) => {
     }
     let f = path.normalize(path.join(__dirname, 'public', p === '/' ? 'index.html' : p));
     if (!f.startsWith(path.join(__dirname, 'public'))) return send(res, 403, { error: 'no' });
+    if (!fs.existsSync(f) && fs.existsSync(f + '.html')) f = f + '.html';
     if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(__dirname, 'public', 'index.html');
     res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream' });
     fs.createReadStream(f).pipe(res);

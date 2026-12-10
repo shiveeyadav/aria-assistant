@@ -156,9 +156,10 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 const decode = t => t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n));
 const htmlText = h => decode(String(h).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>|<svg[\s\S]*?<\/svg>/gi, ' ')
   .replace(/<\/(p|div|h\d|li|tr|br|section|article)>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
-async function getText(url, ms = 12000) {
+const BOT_UA = 'AriaAssistant/1.0 (+https://aria.shipvolta.com; bhumiy1820@gmail.com) personal-assistant';
+async function getText(url, ms = 12000, ua = UA) {
   const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
-  try { const r = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'en-GB,en;q=0.9' }, signal: ctl.signal, redirect: 'follow' }); return { status: r.status, url: r.url, type: r.headers.get('content-type') || '', body: await r.text() }; }
+  try { const r = await fetch(url, { headers: { 'User-Agent': ua, 'Accept-Language': 'en-GB,en;q=0.9' }, signal: ctl.signal, redirect: 'follow' }); return { status: r.status, url: r.url, type: r.headers.get('content-type') || '', body: await r.text() }; }
   finally { clearTimeout(t); }
 }
 async function webSearch(q) {
@@ -178,7 +179,9 @@ async function openPage(url) {
   if (!/^https?:\/\//i.test(url)) return { error: 'need a full http(s) URL' };
   try { const h = new URL(url).hostname; if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) || h.endsWith('.internal')) return { error: 'that address is not allowed' }; } catch (e) { return { error: 'bad URL' }; }
   try {
-    const r = await getText(url);
+    let r = await getText(url);
+    // Some sites (e.g. Wikipedia) refuse browser-looking bots but accept an honest, named one.
+    if (r.status === 403 || r.status === 429) { const r2 = await getText(url, 12000, BOT_UA); if (r2.status < 400) r = r2; }
     if (!/html|text|json|xml/.test(r.type)) return { url: r.url, status: r.status, error: 'not a text page (' + r.type + ')' };
     const title = (r.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
     const text = /html/.test(r.type) ? htmlText(r.body) : r.body;

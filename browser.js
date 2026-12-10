@@ -70,6 +70,9 @@ async function tab(user, dataDir) {
     const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
     await cdp('Page.enable', {}, sessionId); await cdp('Runtime.enable', {}, sessionId);
+    // Look like normal desktop Chrome, not 'HeadlessChrome', so fewer sites block Aria.
+    const ver = (await cdp('Browser.getVersion')).product.split('/')[1] || '124.0.0.0';
+    await cdp('Network.setUserAgentOverride', { userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver} Safari/537.36`, acceptLanguage: 'en-GB,en;q=0.9', platform: 'Win32' }, sessionId);
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
     t = { targetId, sessionId }; tabs.set(user, t);
   }
@@ -119,7 +122,7 @@ const SNAPSHOT = `(() => {
 async function snapshot(t) { return evaluate(t, SNAPSHOT); }
 
 async function shot(t, dataDir, user) {
-  const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 70 }, t.sessionId);
+  const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 70, optimizeForSpeed: true }, t.sessionId, 15000);
   const dir = path.join(dataDir, 'shots'); fs.mkdirSync(dir, { recursive: true });
   const name = user + '-' + crypto.randomBytes(6).toString('hex') + '.jpg';
   fs.writeFileSync(path.join(dir, name), Buffer.from(data, 'base64'));
@@ -141,7 +144,10 @@ function safeUrl(u) {
 
 async function result(t, dataDir, user, extra = {}) {
   const s = await snapshot(t);
-  return { ...extra, ...s, screenshot: await shot(t, dataDir, user) };
+  // A heavy page can be slow to paint; a missing screenshot should never fail the step.
+  let screenshot = null;
+  try { screenshot = await shot(t, dataDir, user); } catch (e) { try { screenshot = await shot(t, dataDir, user); } catch (e2) {} }
+  return { ...extra, ...s, ...(screenshot ? { screenshot } : { screenshot_note: 'page was too slow to capture' }) };
 }
 
 async function open(user, dataDir, url) {

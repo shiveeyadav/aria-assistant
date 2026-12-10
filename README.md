@@ -22,3 +22,16 @@ No dependencies. Run it with `node server.js`.
 
 ## Roadmap
 Gmail and Calendar connectors (send approved emails for real), web search, voice, a WhatsApp channel, and a daily morning brief.
+
+## Web and Gmail
+
+Aria can search the web (`web_search`) and read pages (`open_webpage`) with no setup.
+
+Gmail (read inbox, send emails the user approves) needs a Google OAuth client:
+
+1. Google Cloud Console → create a project → APIs & Services → enable **Gmail API**.
+2. OAuth consent screen: External, add yourself under **Test users**.
+3. Credentials → Create OAuth client ID → **Web application**.
+   Authorised redirect URI: `https://aria.shipvolta.com/api/google/callback`
+4. Set on the server: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_URL=https://aria.shipvolta.com`, then redeploy.
+5. In Aria: Settings → Connect Gmail.

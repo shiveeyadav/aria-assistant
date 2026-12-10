@@ -46,6 +46,8 @@ async function boot() {
   $('#aiBadge').classList.toggle('hidden', S.ai);
   try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz && tz !== S.settings.timezone) S = await api('/settings', { body: { timezone: tz } }); } catch (e) {}
   renderSide(); renderPanel();
+  const gq = new URLSearchParams(location.search).get('google');
+  if (gq) { toast(gq === 'connected' ? 'Gmail connected' : gq); history.replaceState(null, '', '/'); showTab('settings'); }
   const first = S.chats.find(c => !c.inbox) || S.chats[0];
   if (first) openChat(first.id); else newChat();
 }
@@ -143,6 +145,11 @@ function renderPanel() {
   $('#moneyBars').innerHTML = cats.map(([k, v]) => `<div class="bar"><div><span>${esc(k)}</span><span>${money(v)}</span></div><span class="t" style="width:${Math.max(3, v / max * 100)}%"></span></div>`).join('');
   $('#expList').innerHTML = S.expenses.map(e => `<li><div class="grow">${money(e.amount)} · ${esc(e.category)}${e.note ? `<small>${esc(e.note)}</small>` : ''}<small>${esc(e.date)}</small></div><button class="del" data-delexp="${e.id}" aria-label="Delete">×</button></li>`).join('') || '<li class="empty">Tell Aria what you spend, like "£4 coffee", and it adds up here.</li>';
 
+  const g = S.google || {};
+  $('#gStatus').textContent = g.connected ? `Connected as ${g.email || 'your Gmail'}. Ask things like "any unread emails from Amazon?" or "email Sam that I'm running late".`
+    : g.available ? 'Connect Gmail so Aria can check your inbox and send emails you approve.' : 'Gmail is not switched on for this server yet. The admin needs to add the Google keys.';
+  $('#gBtns').innerHTML = g.connected ? '<button data-gdis="1" class="no">Disconnect</button>' : g.available ? '<button data-gcon="1">Connect Gmail</button>' : '';
+
   $('#memList').innerHTML = S.memory.slice().reverse().map(x => `<li><div class="grow">${esc(x.text)}</div><button class="del" data-delmem="${x.id}" aria-label="Forget">×</button></li>`).join('') || '<li class="empty">Nothing yet. Aria saves facts you share, like your partner\'s name or your gym days.</li>';
 
   if (S.notifications.length) { toast('⏰ ' + S.notifications.map(n => n.text).join(' · ')); api('/notifications/read', { body: {} }).catch(() => {}); if (chatId) { const ib = S.chats.find(c => c.inbox); if (ib && ib.id === chatId) openChat(chatId); } renderSide(); }
@@ -155,6 +162,8 @@ document.getElementById('panel').addEventListener('click', async e => {
     else if (d.deltask) S = await api('/tasks/' + d.deltask, { method: 'DELETE' });
     else if (d.delexp) S = await api('/expenses/' + d.delexp, { method: 'DELETE' });
     else if (d.delmem) S = await api('/memory/' + d.delmem, { method: 'DELETE' });
+    else if (d.gcon) { location.href = '/api/google/connect?token=' + encodeURIComponent(token); return; }
+    else if (d.gdis) { if (!confirm('Disconnect Gmail?')) return; S = await api('/google/disconnect', { body: {} }); }
     else if (d.ap) { const body = document.querySelector(`[data-body="${d.ap}"]`)?.value; S = await api('/approvals/' + d.ap, { body: { approve: d.ok === '1', body } }); toast(d.ok === '1' ? 'Approved' : 'Declined'); }
     else return;
     renderPanel();

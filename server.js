@@ -11,7 +11,13 @@ const DB_FILE = path.join(DATA_DIR, 'db.json');
 const MM_KEY = process.env.MINIMAX_API_KEY || '';
 const MM_BASE = (process.env.MINIMAX_BASE_URL || 'https://api.minimax.io/v1').replace(/\/$/, '');
 const MM_MODEL = process.env.MINIMAX_MODEL || 'MiniMax-M3';
-const MAX_STEPS = 6;
+const MAX_STEPS = 10;
+// Google (Gmail) — set these on the server to let users connect Gmail:
+const G_ID = process.env.GOOGLE_CLIENT_ID || '';
+const G_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+const G_SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send openid email';
+const oauthStates = new Map(); // state -> {user, at}
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 let db = { users: {} };
@@ -61,6 +67,14 @@ const TOOLS = [
     parameters: { type: 'object', properties: { amount: { type: 'number' }, category: { type: 'string', description: 'e.g. food, transport, bills, shopping, health, fun, other' }, note: { type: 'string' }, date: { type: 'string', description: 'ISO date, default today' } }, required: ['amount', 'category'] } },
   { name: 'spending_summary', description: 'Summarise the user\'s spending by category for a period.',
     parameters: { type: 'object', properties: { days: { type: 'number', description: 'How many past days, default 30' } } } },
+  { name: 'web_search', description: 'Search the web for current information (news, prices, opening hours, facts, products, how-tos). Returns titles, links and snippets. Follow up with open_webpage to read a result.',
+    parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } },
+  { name: 'open_webpage', description: 'Open a web page (http/https URL) and read its text. Use after web_search, or when the user gives a link.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
+  { name: 'gmail_search', description: 'Search the user\'s Gmail (only if Gmail is connected). Uses Gmail search syntax, e.g. "is:unread", "from:amazon newer_than:7d", "subject:invoice". Returns sender, subject, date, snippet and id.',
+    parameters: { type: 'object', properties: { query: { type: 'string' }, max: { type: 'number', description: 'How many, default 10, max 25' } }, required: ['query'] } },
+  { name: 'gmail_read', description: 'Read one email in full by its id (from gmail_search).',
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } },
   { name: 'request_approval', description: 'Before doing anything that acts in the world on the user\'s behalf (sending an email or message, buying, booking, paying, posting), prepare it and ask for approval. Never claim it was done; it waits for the user to tap Approve.',
     parameters: { type: 'object', properties: {
       kind: { type: 'string', enum: ['email', 'message', 'purchase', 'booking', 'payment', 'post', 'other'] },
@@ -69,9 +83,13 @@ const TOOLS = [
       amount: { type: 'number' } }, required: ['kind', 'title', 'body'] } },
 ];
 
-function runTool(u, name, a) {
+async function runTool(u, name, a) {
   a = a || {};
   switch (name) {
+    case 'web_search': return webSearch(String(a.query || ''));
+    case 'open_webpage': return openPage(String(a.url || ''));
+    case 'gmail_search': return gmailSearch(u, String(a.query || ''), Math.min(25, +a.max || 10));
+    case 'gmail_read': return gmailRead(u, String(a.id || ''));
     case 'remember': {
       const m = { id: id(), text: String(a.fact || '').slice(0, 500), at: now() };
       if (!m.text) return { error: 'empty fact' };
@@ -102,10 +120,90 @@ function runTool(u, name, a) {
       return summary(u, +a.days || 30);
     case 'request_approval': {
       const p = { id: id(), kind: a.kind || 'other', title: a.title, to: a.to || '', subject: a.subject || '', body: a.body || '', amount: a.amount ?? null, status: 'pending', at: now() };
-      u.approvals.push(p); return { approval_card_shown: p.id, status: 'waiting for the user to approve' };
+      u.approvals.push(p);
+      const note = p.kind === 'email' ? (u.google ? 'When approved, it is sent from their Gmail.' : 'Gmail is not connected, so approving will only mark it approved; tell them they can connect Gmail in Settings to have it sent.') : '';
+      return { approval_card_shown: p.id, status: 'waiting for the user to approve', note };
     }
   }
   return { error: 'unknown tool' };
+}
+
+// ---------- web ----------
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
+const decode = t => t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n));
+const htmlText = h => decode(String(h).replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>|<svg[\s\S]*?<\/svg>/gi, ' ')
+  .replace(/<\/(p|div|h\d|li|tr|br|section|article)>|<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
+async function getText(url, ms = 12000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'en-GB,en;q=0.9' }, signal: ctl.signal, redirect: 'follow' }); return { status: r.status, url: r.url, type: r.headers.get('content-type') || '', body: await r.text() }; }
+  finally { clearTimeout(t); }
+}
+async function webSearch(q) {
+  if (!q) return { error: 'empty query' };
+  try {
+    const r = await getText('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(q));
+    const out = [], re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g;
+    let m; while ((m = re.exec(r.body)) && out.length < 8) {
+      let link = decode(m[1]); const u = link.match(/[?&]uddg=([^&]+)/); if (u) link = decodeURIComponent(u[1]);
+      if (link.startsWith('//')) link = 'https:' + link;
+      out.push({ title: htmlText(m[2]), url: link, snippet: htmlText(m[3] || '') });
+    }
+    return out.length ? { query: q, results: out } : { query: q, results: [], note: 'No results came back. Try different words.' };
+  } catch (e) { return { error: 'search failed: ' + e.message }; }
+}
+async function openPage(url) {
+  if (!/^https?:\/\//i.test(url)) return { error: 'need a full http(s) URL' };
+  try { const h = new URL(url).hostname; if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) || h.endsWith('.internal')) return { error: 'that address is not allowed' }; } catch (e) { return { error: 'bad URL' }; }
+  try {
+    const r = await getText(url);
+    if (!/html|text|json|xml/.test(r.type)) return { url: r.url, status: r.status, error: 'not a text page (' + r.type + ')' };
+    const title = (r.body.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1];
+    const text = /html/.test(r.type) ? htmlText(r.body) : r.body;
+    return { url: r.url, status: r.status, title: title ? htmlText(title) : '', text: text.slice(0, 9000), truncated: text.length > 9000 };
+  } catch (e) { return { error: 'could not open page: ' + e.message }; }
+}
+
+// ---------- Gmail ----------
+async function googleToken(u) {
+  const g = u.google; if (!g) return null;
+  if (g.access && g.expires > Date.now() + 60e3) return g.access;
+  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: G_ID, client_secret: G_SECRET, refresh_token: g.refresh, grant_type: 'refresh_token' }) });
+  const j = await r.json();
+  if (!j.access_token) { if (j.error === 'invalid_grant') { delete u.google; save(); } throw new Error('Google sign-in expired, reconnect Gmail in Settings'); }
+  g.access = j.access_token; g.expires = Date.now() + j.expires_in * 1000; save();
+  return g.access;
+}
+async function gmail(u, pathq, opts = {}) {
+  const t = await googleToken(u); if (!t) throw new Error('Gmail is not connected. Ask the user to connect it in Settings.');
+  const r = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + pathq, { ...opts, headers: { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+  const j = await r.json(); if (!r.ok) throw new Error('Gmail ' + r.status + ': ' + JSON.stringify(j.error || j).slice(0, 200));
+  return j;
+}
+const hdr = (m, n) => ((m.payload && m.payload.headers) || []).find(h => h.name.toLowerCase() === n)?.value || '';
+async function gmailSearch(u, q, max) {
+  try {
+    const list = await gmail(u, 'messages?maxResults=' + max + '&q=' + encodeURIComponent(q));
+    const msgs = await Promise.all((list.messages || []).map(x => gmail(u, `messages/${x.id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date`)));
+    return { query: q, emails: msgs.map(m => ({ id: m.id, from: hdr(m, 'from'), subject: hdr(m, 'subject'), date: hdr(m, 'date'), unread: (m.labelIds || []).includes('UNREAD'), snippet: decode(m.snippet || '') })) };
+  } catch (e) { return { error: e.message }; }
+}
+function partText(p) {
+  if (!p) return '';
+  if (p.mimeType === 'text/plain' && p.body && p.body.data) return Buffer.from(p.body.data, 'base64url').toString('utf8');
+  for (const c of p.parts || []) { const t = partText(c); if (t) return t; }
+  if (p.mimeType === 'text/html' && p.body && p.body.data) return htmlText(Buffer.from(p.body.data, 'base64url').toString('utf8'));
+  return '';
+}
+async function gmailRead(u, mid) {
+  try { const m = await gmail(u, 'messages/' + encodeURIComponent(mid) + '?format=full');
+    return { id: m.id, from: hdr(m, 'from'), to: hdr(m, 'to'), subject: hdr(m, 'subject'), date: hdr(m, 'date'), body: partText(m.payload).slice(0, 8000) };
+  } catch (e) { return { error: e.message }; }
+}
+async function gmailSend(u, to, subject, body) {
+  const enc = s => /[^\x20-\x7e]/.test(s) ? '=?UTF-8?B?' + Buffer.from(s).toString('base64') + '?=' : s;
+  const raw = [`To: ${to}`, `Subject: ${enc(subject || '')}`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: 8bit', '', body].join('\r\n');
+  return gmail(u, 'messages/send', { method: 'POST', body: JSON.stringify({ raw: Buffer.from(raw).toString('base64url') }) });
 }
 
 function summary(u, days) {
@@ -122,6 +220,7 @@ function systemPrompt(u) {
   return [
     `You are Aria, ${u.name}'s personal AI agent. You don't just answer — you get things done: keep track of their life, remember what matters, manage to-dos and reminders, track spending, and prepare emails, messages, bookings and purchases for their approval.`,
     `Talk like a capable friend texting: warm, short, plain. Use the user's language. Use markdown lists only when they help.`,
+    `You can search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
     `Rules: When the user shares a lasting fact about themselves, save it with remember. When they mention something to do or a time, create a task. When they mention spending, log it. For any action in the world (send, buy, book, pay, post), use request_approval with a complete draft, then tell them it is waiting for their tap. Never pretend you sent, bought or booked something. If you need a detail (recipient, date, amount), ask one short question.`,
     `Now: ${new Date().toLocaleString('en-GB', { timeZone: u.settings.timezone, dateStyle: 'full', timeStyle: 'short' })} (${u.settings.timezone}). Currency: ${u.settings.currency}.`,
     `What you know about ${u.name} (memory, with ids):\n${u.memory.map(m => `- [${m.id}] ${m.text}`).join('\n') || '- nothing yet'}`,
@@ -171,7 +270,7 @@ async function agent(u, chat, userText) {
     msgs.push({ role: 'assistant', content: m.content || '', tool_calls: calls });
     for (const c of calls) {
       let args = {}; try { args = JSON.parse(c.function.arguments || '{}'); } catch (e) {}
-      const out = runTool(u, c.function.name, args);
+      const out = await runTool(u, c.function.name, args);
       events.push({ type: 'action', tool: c.function.name, args, result: out });
       chat.messages.push({ role: 'action', tool: c.function.name, args, at: now() });
       msgs.push({ role: 'tool', tool_call_id: c.id, content: JSON.stringify(out) });
@@ -222,6 +321,7 @@ function state(u) {
     notifications: u.notifications.filter(n => !n.read),
     chats: Object.values(u.chats).sort((a, b) => b.updated.localeCompare(a.updated)).map(chatMeta),
     ai: !!MM_KEY,
+    google: { available: !!(G_ID && G_SECRET && PUBLIC_URL), connected: !!u.google, email: u.google ? u.google.email : '' },
   };
 }
 
@@ -244,8 +344,33 @@ const server = http.createServer(async (req, res) => {
         if (!u || hash(pw, u.salt) !== u.pass) return send(res, 401, { error: 'Wrong username or password' });
         return send(res, 200, { token: u.token });
       }
+      if (p === '/api/google/callback') {
+        const st = oauthStates.get(url.searchParams.get('state') || ''); oauthStates.delete(url.searchParams.get('state') || '');
+        const back = msg => { res.writeHead(302, { Location: '/?google=' + encodeURIComponent(msg) }); res.end(); };
+        if (!st || Date.now() - st.at > 600e3 || !db.users[st.user]) return back('Link expired, try again');
+        if (url.searchParams.get('error')) return back('Gmail was not connected');
+        const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ code: url.searchParams.get('code') || '', client_id: G_ID, client_secret: G_SECRET, redirect_uri: PUBLIC_URL + '/api/google/callback', grant_type: 'authorization_code' }) });
+        const j = await r.json();
+        if (!j.refresh_token && !j.access_token) { console.error('google token', j); return back('Google refused the sign-in'); }
+        let email = '';
+        try { email = JSON.parse(Buffer.from(String(j.id_token).split('.')[1], 'base64url')).email || ''; } catch (e) {}
+        const usr = db.users[st.user], old = usr.google || {};
+        usr.google = { refresh: j.refresh_token || old.refresh, access: j.access_token, expires: Date.now() + (j.expires_in || 0) * 1000, email };
+        save(); return back('connected');
+      }
+      if (p === '/api/google/connect') {
+        const t = url.searchParams.get('token') || '';
+        const usr = Object.values(db.users).find(x => x.token === t);
+        if (!usr) return send(res, 401, { error: 'Please sign in' });
+        if (!(G_ID && G_SECRET && PUBLIC_URL)) return send(res, 503, { error: 'Gmail is not set up on this server yet (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, PUBLIC_URL).' });
+        const state = crypto.randomBytes(16).toString('hex'); oauthStates.set(state, { user: usr.name, at: Date.now() });
+        const q = new URLSearchParams({ client_id: G_ID, redirect_uri: PUBLIC_URL + '/api/google/callback', response_type: 'code', scope: G_SCOPES, access_type: 'offline', prompt: 'consent', state });
+        res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth?' + q }); return res.end();
+      }
       const u = userByToken(req);
       if (!u) return send(res, 401, { error: 'Please sign in' });
+      if (p === '/api/google/disconnect' && req.method === 'POST') { delete u.google; save(); return send(res, 200, state(u)); }
       if (p === '/api/state') return send(res, 200, state(u));
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();
@@ -282,10 +407,10 @@ const server = http.createServer(async (req, res) => {
         u.memory = u.memory.filter(x => x.id !== m[1]); save(); return send(res, 200, state(u));
       }
       if (p === '/api/memory' && req.method === 'POST') {
-        runTool(u, 'remember', { fact: b.text }); save(); return send(res, 200, state(u));
+        await runTool(u, 'remember', { fact: b.text }); save(); return send(res, 200, state(u));
       }
       if (p === '/api/tasks' && req.method === 'POST') {
-        runTool(u, 'create_task', b); save(); return send(res, 200, state(u));
+        await runTool(u, 'create_task', b); save(); return send(res, 200, state(u));
       }
       if ((m = p.match(/^\/api\/tasks\/(\w+)$/))) {
         const t = u.tasks.find(t => t.id === m[1]); if (!t) return send(res, 404, { error: 'No such task' });
@@ -299,6 +424,11 @@ const server = http.createServer(async (req, res) => {
         const a = u.approvals.find(x => x.id === m[1]); if (!a) return send(res, 404, { error: 'No such approval' });
         if (a.status !== 'pending') return send(res, 409, { error: 'Already ' + a.status });
         if (b.body != null) a.body = String(b.body);
+        if (b.approve && a.kind === 'email' && u.google) {
+          if (!/^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/.test(a.to)) return send(res, 400, { error: 'Add a valid "to" email address before approving.' });
+          try { await gmailSend(u, a.to, a.subject, a.body); a.sent = true; }
+          catch (e) { return send(res, 502, { error: 'Could not send: ' + e.message }); }
+        }
         a.status = b.approve ? 'approved' : 'declined'; a.decided = now();
         save(); return send(res, 200, state(u));
       }

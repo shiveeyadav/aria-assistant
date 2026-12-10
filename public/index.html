@@ -51,6 +51,7 @@
       <button data-tab="approvals">Approvals <i id="apCount"></i></button>
       <button data-tab="money">Money</button>
       <button data-tab="memory">Memory</button>
+      <button data-tab="settings">Settings</button>
     </div>
     <div id="tab-upcoming" class="tab">
       <form id="taskForm" class="row"><input id="taskTitle" placeholder="Add a to-do"><input id="taskDue" type="datetime-local"><button>Add</button></form>
@@ -68,6 +69,13 @@
       <form id="memForm" class="row"><input id="memText" placeholder="Tell Aria something to remember"><button>Save</button></form>
       <ul id="memList" class="list"></ul>
     </div>
+    <div id="tab-settings" class="tab hidden">
+      <h4>Gmail</h4>
+      <p class="hint" id="gStatus"></p>
+      <div class="row" id="gBtns"></div>
+      <h4>What Aria can do</h4>
+      <p class="hint">Search the web and read pages, check and send your Gmail (after you connect it), keep reminders, track money and remember things about you. Emails are only sent after you tap Approve.</p>
+    </div>
   </aside>
 
   <nav class="bottom only-m">
@@ -76,6 +84,7 @@
     <button data-view="approvals">Approvals</button>
     <button data-view="money">Money</button>
     <button data-view="memory">Memory</button>
+    <button data-view="settings">Settings</button>
   </nav>
 </div>
 <div id="toast" class="toast hidden"></div>

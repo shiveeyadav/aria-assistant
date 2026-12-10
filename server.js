@@ -249,6 +249,11 @@ async function gmailSend(u, to, subject, body) {
   return gmail(u, 'messages/send', { method: 'POST', body: JSON.stringify({ raw: Buffer.from(raw).toString('base64url') }) });
 }
 
+function removeUserFiles(user) {
+  const dir = path.join(DATA_DIR, 'shots');
+  try { for (const f of fs.readdirSync(dir)) if (f.startsWith(user + '-')) fs.unlinkSync(path.join(dir, f)); } catch (e) {}
+}
+
 function saveShot(user, buf) {
   const dir = path.join(DATA_DIR, 'shots'); fs.mkdirSync(dir, { recursive: true });
   const name = user + '-' + crypto.randomBytes(6).toString('hex') + '.jpg';
@@ -404,6 +409,18 @@ const server = http.createServer(async (req, res) => {
         if (!fs.existsSync(f)) return send(res, 404, { error: 'gone' });
         res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); return fs.createReadStream(f).pipe(res);
       }
+      // Admin (for the owner): list and remove accounts. Needs ADMIN_KEY set on the server.
+      if (p.startsWith('/api/admin/')) {
+        const key = process.env.ADMIN_KEY || '';
+        if (!key || req.headers['x-admin-key'] !== key) return send(res, 403, { error: 'Not allowed' });
+        if (p === '/api/admin/users') return send(res, 200, { users: Object.values(db.users).map(x => ({ name: x.name, created: x.created || null, chats: Object.keys(x.chats || {}).length, gmail: !!x.google, devices: (x.devices || []).length })) });
+        if (p === '/api/admin/delete' && req.method === 'POST') {
+          const names = [].concat(b.names || []).map(String); const gone = [];
+          for (const n of names) if (db.users[n]) { removeUserFiles(n); delete db.users[n]; gone.push(n); }
+          save(); return send(res, 200, { deleted: gone });
+        }
+        return send(res, 404, { error: 'Unknown' });
+      }
       if (p === '/api/agent/pair' && req.method === 'POST') {
         const r = mychrome.pair(db, b.code, b.name);
         if (!r) return send(res, 400, { error: 'That code is wrong or expired. Get a new one in Aria → Settings.' });
@@ -442,6 +459,10 @@ const server = http.createServer(async (req, res) => {
       const u = userByToken(req);
       if (!u) return send(res, 401, { error: 'Please sign in' });
       if (p === '/api/google/disconnect' && req.method === 'POST') { delete u.google; save(); return send(res, 200, state(u)); }
+      if (p === '/api/account/delete' && req.method === 'POST') {
+        if (hash(String(b.password || ''), u.salt) !== u.pass) return send(res, 403, { error: 'Wrong password' });
+        removeUserFiles(u.name); delete db.users[u.name]; save(); return send(res, 200, { deleted: true });
+      }
       if (p === '/api/devices/code' && req.method === 'POST') { const code = mychrome.pairingCode(u); save(); return send(res, 200, { code, expires_in: 600 }); }
       if (p === '/api/devices/remove' && req.method === 'POST') { u.devices = (u.devices || []).filter(d => d.id !== b.id); save(); return send(res, 200, state(u)); }
       if (p === '/api/devices/test' && req.method === 'POST') { const r = await mychrome.run(u, 'ping', {}, 20e3); return send(res, r.error ? 409 : 200, r); }

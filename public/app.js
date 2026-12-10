@@ -169,6 +169,11 @@ document.getElementById('panel').addEventListener('click', async e => {
     else if (d.deltask) S = await api('/tasks/' + d.deltask, { method: 'DELETE' });
     else if (d.delexp) S = await api('/expenses/' + d.delexp, { method: 'DELETE' });
     else if (d.delmem) S = await api('/memory/' + d.delmem, { method: 'DELETE' });
+    else if (d.logout) { localStorage.removeItem('aria_token'); location.reload(); return; }
+    else if (d.delacct) {
+      if (!confirm('Delete your Aria account and everything in it (chats, reminders, money, memory)? This cannot be undone.')) return;
+      const pw = prompt('Type your password to confirm'); if (!pw) return;
+      try { await api('/account/delete', { body: { password: pw } }); } catch (err) { toast(err.message); return; } localStorage.removeItem('aria_token'); location.reload(); return; }
     else if (d.dcode) { const r = await api('/devices/code', { body: {} }); $('#dCode').innerHTML = `Your code: <b style="font-size:20px;letter-spacing:3px">${r.code}</b> (valid 10 minutes)`; return; }
     else if (d.drm) { if (!confirm('Remove this Chrome helper?')) return; S = await api('/devices/remove', { body: { id: d.drm } }); }
     else if (d.dtest) { const r = await api('/devices/test', { body: {} }).catch(e => ({ error: e.message })); toast(r.error ? r.error : 'Your Chrome answered ✓'); return; }

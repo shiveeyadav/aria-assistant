@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Aria — your Chrome",
+  "version": "1.0.0",
+  "description": "Lets your Aria assistant open sites, read pages, click and type in your own Chrome, where you are already signed in.",
+  "permissions": ["tabs", "scripting", "storage", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Aria", "default_icon": { "128": "icon128.png" } },
+  "icons": { "128": "icon128.png" }
+}

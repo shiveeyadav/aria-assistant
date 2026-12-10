@@ -75,6 +75,7 @@ const ACT = {
   list_tasks: () => '📋 Checked your list', complete_task: () => '✔️ Marked done', log_expense: a => `💷 Logged ${money(a.amount)} · ${a.category}`,
   spending_summary: () => '📊 Looked at your spending', request_approval: a => `✋ Needs your OK: ${a.title}`,
   web_search: a => `🔎 Searched: ${a.query}`, open_webpage: a => `📄 Read ${a.url}`, gmail_search: a => `📬 Checked Gmail: ${a.query}`, gmail_read: () => '📧 Read an email',
+  mychrome_open: a => `🖥️ Opened in your Chrome: ${a.url}`, mychrome_click: a => `👆 Clicked ${a.n} in your Chrome`, mychrome_type: a => `⌨️ Typed in your Chrome${a.submit ? ' and pressed Enter' : ''}`, mychrome_read: () => '👀 Looked at your Chrome', mychrome_scroll: a => `↕️ Scrolled your Chrome ${a.direction}`, mychrome_back: () => '↩️ Back in your Chrome',
   browser_open: a => `🌐 Opened ${a.url}`, browser_click: a => `👆 Clicked ${a.n}`, browser_type: a => `⌨️ Typed "${a.text}"${a.submit ? ' and pressed Enter' : ''}`, browser_scroll: a => `↕️ Scrolled ${a.direction}`, browser_back: () => '↩️ Went back',
 };
 function actLine(tool, args, shot) { const f = ACT[tool]; return `<div class="act ${tool === 'request_approval' ? 'ap' : ''}">${esc(f ? f(args || {}) : tool)}</div>` + (shot ? `<a class="shot" href="${esc(shot)}" target="_blank" rel="noopener"><img src="${esc(shot)}" alt="Screenshot of the page Aria opened" loading="lazy"></a>` : ''); }
@@ -152,6 +153,10 @@ function renderPanel() {
     : g.available ? 'Connect Gmail so Aria can check your inbox and send emails you approve.' : 'Gmail is not switched on for this server yet. The admin needs to add the Google keys.';
   $('#gBtns').innerHTML = g.connected ? '<button data-gdis="1" class="no">Disconnect</button>' : g.available ? '<button data-gcon="1">Connect Gmail</button>' : '';
 
+  const dv = S.devices || [], on = dv.some(d => d.online);
+  $('#dStatus').textContent = on ? 'Connected. Ask things like "open my Amazon orders" and Aria uses your Chrome, signed in as you.' : dv.length ? 'Helper added but not online. Open Chrome on that computer.' : 'Let Aria use your own Chrome, where you are already signed in to your sites.';
+  $('#dList').innerHTML = dv.map(d => `<li><div class="grow">${esc(d.name)}<small class="${d.online ? 'due' : 'late'}">${d.online ? 'Online' : 'Offline'}</small></div>${d.online ? `<button class="chip" data-dtest="1">Test</button>` : ''}<button class="del" data-drm="${d.id}" aria-label="Remove">×</button></li>`).join('');
+
   $('#memList').innerHTML = S.memory.slice().reverse().map(x => `<li><div class="grow">${esc(x.text)}</div><button class="del" data-delmem="${x.id}" aria-label="Forget">×</button></li>`).join('') || '<li class="empty">Nothing yet. Aria saves facts you share, like your partner\'s name or your gym days.</li>';
 
   if (S.notifications.length) { toast('⏰ ' + S.notifications.map(n => n.text).join(' · ')); api('/notifications/read', { body: {} }).catch(() => {}); if (chatId) { const ib = S.chats.find(c => c.inbox); if (ib && ib.id === chatId) openChat(chatId); } renderSide(); }
@@ -164,6 +169,9 @@ document.getElementById('panel').addEventListener('click', async e => {
     else if (d.deltask) S = await api('/tasks/' + d.deltask, { method: 'DELETE' });
     else if (d.delexp) S = await api('/expenses/' + d.delexp, { method: 'DELETE' });
     else if (d.delmem) S = await api('/memory/' + d.delmem, { method: 'DELETE' });
+    else if (d.dcode) { const r = await api('/devices/code', { body: {} }); $('#dCode').innerHTML = `Your code: <b style="font-size:20px;letter-spacing:3px">${r.code}</b> (valid 10 minutes)`; return; }
+    else if (d.drm) { if (!confirm('Remove this Chrome helper?')) return; S = await api('/devices/remove', { body: { id: d.drm } }); }
+    else if (d.dtest) { const r = await api('/devices/test', { body: {} }).catch(e => ({ error: e.message })); toast(r.error ? r.error : 'Your Chrome answered ✓'); return; }
     else if (d.gcon) { location.href = '/api/google/connect?token=' + encodeURIComponent(token); return; }
     else if (d.gdis) { if (!confirm('Disconnect Gmail?')) return; S = await api('/google/disconnect', { body: {} }); }
     else if (d.ap) { const body = document.querySelector(`[data-body="${d.ap}"]`)?.value; S = await api('/approvals/' + d.ap, { body: { approve: d.ok === '1', body } }); toast(d.ok === '1' ? 'Approved' : 'Declined'); }

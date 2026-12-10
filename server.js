@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const browser = require('./browser');
+const mychrome = require('./mychrome');
 
 const PORT = +process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
@@ -81,6 +82,14 @@ const TOOLS = [
   { name: 'browser_scroll', description: 'Scroll the page in your browser up or down to see more.',
     parameters: { type: 'object', properties: { direction: { type: 'string', enum: ['down', 'up'] } }, required: ['direction'] } },
   { name: 'browser_back', description: 'Go back to the previous page in your browser.', parameters: { type: 'object', properties: {} } },
+  { name: 'mychrome_open', description: 'Open a site in the USER\'S OWN Chrome (via the Aria helper they installed), where they are already signed in — use this for their accounts: Amazon orders, bank, Gmail web, LinkedIn, dashboards. Aria works in her own window there. Returns text, numbered elements and a screenshot. Only when the helper is connected.',
+    parameters: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
+  { name: 'mychrome_click', description: 'Click a numbered element in the page open in the user\'s own Chrome.', parameters: { type: 'object', properties: { n: { type: 'number' } }, required: ['n'] } },
+  { name: 'mychrome_type', description: 'Type into a numbered field in the user\'s own Chrome; submit true presses Enter. Password and card fields are refused.',
+    parameters: { type: 'object', properties: { n: { type: 'number' }, text: { type: 'string' }, submit: { type: 'boolean' } }, required: ['n', 'text'] } },
+  { name: 'mychrome_read', description: 'Look at the page currently open in the user\'s own Chrome again.', parameters: { type: 'object', properties: {} } },
+  { name: 'mychrome_scroll', description: 'Scroll the page in the user\'s own Chrome.', parameters: { type: 'object', properties: { direction: { type: 'string', enum: ['down', 'up'] } }, required: ['direction'] } },
+  { name: 'mychrome_back', description: 'Go back a page in the user\'s own Chrome.', parameters: { type: 'object', properties: {} } },
   { name: 'gmail_search', description: 'Search the user\'s Gmail (only if Gmail is connected). Uses Gmail search syntax, e.g. "is:unread", "from:amazon newer_than:7d", "subject:invoice". Returns sender, subject, date, snippet and id.',
     parameters: { type: 'object', properties: { query: { type: 'string' }, max: { type: 'number', description: 'How many, default 10, max 25' } }, required: ['query'] } },
   { name: 'gmail_read', description: 'Read one email in full by its id (from gmail_search).',
@@ -110,6 +119,14 @@ async function runTool(u, name, a) {
         if (r.elements) r.elements = r.elements.join('\n');
         return r;
       } catch (e) { return { error: 'Browser: ' + e.message }; }
+    }
+    case 'mychrome_open': case 'mychrome_click': case 'mychrome_type': case 'mychrome_read': case 'mychrome_scroll': case 'mychrome_back': {
+      const action = name.slice(9);
+      const r = await mychrome.run(u, action, action === 'scroll' ? { direction: a.direction } : a);
+      if (r && r.screenshot && /^data:image\/jpeg;base64,/.test(r.screenshot)) {
+        try { r.screenshot = saveShot(u.name, Buffer.from(r.screenshot.split(',')[1], 'base64')); } catch (e) { delete r.screenshot; }
+      } else if (r) delete r.screenshot;
+      return r;
     }
     case 'gmail_search': return gmailSearch(u, String(a.query || ''), Math.min(25, +a.max || 10));
     case 'gmail_read': return gmailRead(u, String(a.id || ''));
@@ -232,6 +249,15 @@ async function gmailSend(u, to, subject, body) {
   return gmail(u, 'messages/send', { method: 'POST', body: JSON.stringify({ raw: Buffer.from(raw).toString('base64url') }) });
 }
 
+function saveShot(user, buf) {
+  const dir = path.join(DATA_DIR, 'shots'); fs.mkdirSync(dir, { recursive: true });
+  const name = user + '-' + crypto.randomBytes(6).toString('hex') + '.jpg';
+  fs.writeFileSync(path.join(dir, name), buf);
+  const mine = fs.readdirSync(dir).filter(f => f.startsWith(user + '-')).map(f => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs })).sort((x, y) => y.m - x.m);
+  for (const x of mine.slice(60)) try { fs.unlinkSync(path.join(dir, x.f)); } catch (e) {}
+  return '/api/shots/' + name;
+}
+
 function summary(u, days) {
   const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
   const by = {}; let total = 0;
@@ -246,7 +272,7 @@ function systemPrompt(u) {
   return [
     `You are Aria, ${u.name}'s personal AI agent. You don't just answer — you get things done: keep track of their life, remember what matters, manage to-dos and reminders, track spending, and prepare emails, messages, bookings and purchases for their approval.`,
     `Talk like a capable friend texting: warm, short, plain. Use the user's language. Use markdown lists only when they help.`,
-    `You have your own Chrome browser (browser_open, browser_click, browser_type, browser_scroll, browser_back): use it when a site needs clicking, searching or forms, or when the user asks you to open a site — the user sees a screenshot of each step. Never enter passwords, card numbers or personal IDs; for payments or sign-ups prepare everything and use request_approval. You can also search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
+    `${mychrome.online(u) ? 'The user\'s OWN Chrome is connected (mychrome_open, mychrome_click, mychrome_type, mychrome_read, mychrome_scroll, mychrome_back): use it for anything needing their sign-ins (their orders, accounts, dashboards, web Gmail) and when they say "in my Chrome". ' : 'The user has not connected their own Chrome; if a task needs their sign-ins, tell them to add the Aria helper in Settings → Your own Chrome. '}You have your own Chrome browser (browser_open, browser_click, browser_type, browser_scroll, browser_back): use it when a site needs clicking, searching or forms, or when the user asks you to open a site — the user sees a screenshot of each step. Never enter passwords, card numbers or personal IDs; for payments or sign-ups prepare everything and use request_approval. You can also search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
     `Rules: When the user shares a lasting fact about themselves, save it with remember. When they mention something to do or a time, create a task. When they mention spending, log it. For any action in the world (send, buy, book, pay, post), use request_approval with a complete draft, then tell them it is waiting for their tap. Never pretend you sent, bought or booked something. If you need a detail (recipient, date, amount), ask one short question.`,
     `Now: ${new Date().toLocaleString('en-GB', { timeZone: u.settings.timezone, dateStyle: 'full', timeStyle: 'short' })} (${u.settings.timezone}). Currency: ${u.settings.currency}.`,
     `What you know about ${u.name} (memory, with ids):\n${u.memory.map(m => `- [${m.id}] ${m.text}`).join('\n') || '- nothing yet'}`,
@@ -330,7 +356,7 @@ setInterval(() => {
 }, 20000);
 
 // ---------- HTTP ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.zip': 'application/zip', '.jpg': 'image/jpeg', '.webmanifest': 'application/manifest+json' };
 function send(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); }
 function body(req) {
   return new Promise((ok, bad) => {
@@ -349,6 +375,7 @@ function state(u) {
     chats: Object.values(u.chats).sort((a, b) => b.updated.localeCompare(a.updated)).map(chatMeta),
     ai: !!MM_KEY,
     google: { available: !!(G_ID && G_SECRET && PUBLIC_URL), connected: !!u.google, email: u.google ? u.google.email : '' },
+    devices: (u.devices || []).map(d => ({ id: d.id, name: d.name, added: d.added, online: Date.now() - (d.seen || 0) < 70e3 })),
   };
 }
 
@@ -377,6 +404,17 @@ const server = http.createServer(async (req, res) => {
         if (!fs.existsSync(f)) return send(res, 404, { error: 'gone' });
         res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' }); return fs.createReadStream(f).pipe(res);
       }
+      if (p === '/api/agent/pair' && req.method === 'POST') {
+        const r = mychrome.pair(db, b.code, b.name);
+        if (!r) return send(res, 400, { error: 'That code is wrong or expired. Get a new one in Aria → Settings.' });
+        save(); return send(res, 200, { token: r.d.token, user: r.u.name });
+      }
+      if (p === '/api/agent/next' || p === '/api/agent/result') {
+        const who = mychrome.byDeviceToken(db, req);
+        if (!who) return send(res, 401, { error: 'Unknown helper' });
+        if (p === '/api/agent/next') { const cmd = await mychrome.next(who.u, who.d); return send(res, 200, { cmd }); }
+        mychrome.result(String(b.id || ''), b.result); return send(res, 200, { ok: true });
+      }
       if (p === '/api/google/callback') {
         const st = oauthStates.get(url.searchParams.get('state') || ''); oauthStates.delete(url.searchParams.get('state') || '');
         const back = msg => { res.writeHead(302, { Location: '/?google=' + encodeURIComponent(msg) }); res.end(); };
@@ -404,6 +442,9 @@ const server = http.createServer(async (req, res) => {
       const u = userByToken(req);
       if (!u) return send(res, 401, { error: 'Please sign in' });
       if (p === '/api/google/disconnect' && req.method === 'POST') { delete u.google; save(); return send(res, 200, state(u)); }
+      if (p === '/api/devices/code' && req.method === 'POST') { const code = mychrome.pairingCode(u); save(); return send(res, 200, { code, expires_in: 600 }); }
+      if (p === '/api/devices/remove' && req.method === 'POST') { u.devices = (u.devices || []).filter(d => d.id !== b.id); save(); return send(res, 200, state(u)); }
+      if (p === '/api/devices/test' && req.method === 'POST') { const r = await mychrome.run(u, 'ping', {}, 20e3); return send(res, r.error ? 409 : 200, r); }
       if (p === '/api/state') return send(res, 200, state(u));
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();

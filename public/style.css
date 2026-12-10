@@ -114,3 +114,7 @@ h4{margin:0 0 8px;font-size:13px;color:var(--muted);font-weight:600}
 
 .shot{align-self:flex-start;display:block;max-width:min(460px,90%);border-radius:10px;overflow:hidden;border:1px solid #0002;box-shadow:0 2px 8px #0001}
 .shot img{display:block;width:100%;height:auto}
+
+.btnlink{display:inline-block;padding:8px 14px;border-radius:10px;background:#eef3f2;color:inherit;text-decoration:none;font-weight:600}
+.chip{border:0;background:#eef3f2;border-radius:99px;padding:4px 10px;cursor:pointer}
+details.hint ol{padding-left:18px;margin:6px 0}

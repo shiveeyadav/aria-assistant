@@ -73,6 +73,10 @@ async function tab(user, dataDir) {
     // Look like normal desktop Chrome, not 'HeadlessChrome', so fewer sites block Aria.
     const ver = (await cdp('Browser.getVersion')).product.split('/')[1] || '124.0.0.0';
     await cdp('Network.setUserAgentOverride', { userAgent: `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${ver} Safari/537.36`, acceptLanguage: 'en-GB,en;q=0.9', platform: 'Win32' }, sessionId);
+    // UK shoppers: make Amazon UK show £ prices and English even though the server is in Germany.
+    for (const c of [{ name: 'i18n-prefs', value: 'GBP' }, { name: 'lc-acbuk', value: 'en_GB' }])
+      await cdp('Network.setCookie', { ...c, domain: '.amazon.co.uk', path: '/', secure: true }, sessionId).catch(() => {});
+    await cdp('Emulation.setTimezoneOverride', { timezoneId: 'Europe/London' }, sessionId).catch(() => {});
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
     t = { targetId, sessionId }; tabs.set(user, t);
   }

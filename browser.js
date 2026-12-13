@@ -1,9 +1,11 @@
 // Aria's own Chrome: a real headless Chromium on the server, driven over the Chrome DevTools Protocol.
-// No packages: uses Node's built-in WebSocket (Node 22+). One shared browser, one tab per user.
+// No packages: uses Node's built-in WebSocket (Node 22+). One browser process; each user gets their own
+// browser context (separate cookies and sign-ins) and every request is checked by netguard.
 const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const netguard = require('./netguard');
 
 const CANDIDATES = [process.env.CHROME_PATH, '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].filter(Boolean);
@@ -13,6 +15,24 @@ const IDLE_MS = 15 * 60e3;
 let proc = null, ws = null, ready = null, seq = 0, profDir = null;
 const waiting = new Map(), listeners = new Set(), tabs = new Map(); // user -> {target, session, used}
 
+// Every request the pages make (navigation, redirects, iframes, scripts, fetch) is paused and only let
+// through to public internet addresses, so a page cannot make Aria's browser reach the server's network.
+listeners.add(async msg => {
+  try {
+    if (msg.method === 'Fetch.requestPaused') {
+      const ok = await netguard.urlAllowed(msg.params.request.url);
+      await cdp(ok ? 'Fetch.continueRequest' : 'Fetch.failRequest', ok ? { requestId: msg.params.requestId } : { requestId: msg.params.requestId, errorReason: 'AccessDenied' }, msg.sessionId);
+    } else if (msg.method === 'Target.attachedToTarget' && msg.sessionId) {
+      await guardSession(msg.params.sessionId).catch(() => {});
+      await cdp('Runtime.runIfWaitingForDebugger', {}, msg.params.sessionId).catch(() => {});
+    }
+  } catch (e) {}
+});
+async function guardSession(sessionId) {
+  await cdp('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
+  await cdp('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId).catch(() => {});
+}
+
 function available() { return !!CHROME && typeof WebSocket === 'function'; }
 
 function start(dataDir) {
@@ -21,8 +41,15 @@ function start(dataDir) {
     if (!available()) return bad(new Error('No Chrome on this server'));
     // Fresh profile in /tmp each launch: a profile left on the persistent disk by an old container is locked and makes Chrome quit.
     const prof = profDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'aria-chrome-'));
+    // Never run the browser as root: if the server runs as root, drop Chromium to the unprivileged
+    // 'node' user (uid 1000 in the Node images), so a compromised page cannot act as root.
+    const opts = { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, HOME: prof } };
+    if (process.getuid && process.getuid() === 0) {
+      const uid = +(process.env.CHROME_UID || 1000);
+      fs.chownSync(prof, uid, uid); Object.assign(opts, { uid, gid: uid });
+    }
     proc = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check',
-      '--remote-debugging-port=0', '--window-size=1280,900', '--lang=en-GB', `--user-data-dir=${prof}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+      '--remote-debugging-port=0', '--window-size=1280,900', '--lang=en-GB', `--user-data-dir=${prof}`, 'about:blank'], opts);
     let buf = '', done = false;
     const timer = setTimeout(() => { if (!done) { done = true; bad(new Error('Chrome did not start')); stop(); } }, 20000);
     proc.stderr.on('data', d => {
@@ -67,8 +94,11 @@ async function tab(user, dataDir) {
   try { await start(dataDir); } catch (e) { stop(); await new Promise(r => setTimeout(r, 500)); await start(dataDir); }
   let t = tabs.get(user);
   if (!t) {
-    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
+    // Own context per user: Aria's browser never shares cookies or sign-ins between users.
+    const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
+    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank', browserContextId });
     const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+    await guardSession(sessionId);
     await cdp('Page.enable', {}, sessionId); await cdp('Runtime.enable', {}, sessionId);
     // Look like normal desktop Chrome, not 'HeadlessChrome', so fewer sites block Aria.
     const ver = (await cdp('Browser.getVersion')).product.split('/')[1] || '124.0.0.0';
@@ -78,14 +108,14 @@ async function tab(user, dataDir) {
       await cdp('Network.setCookie', { ...c, domain: '.amazon.co.uk', path: '/', secure: true }, sessionId).catch(() => {});
     await cdp('Emulation.setTimezoneOverride', { timezoneId: 'Europe/London' }, sessionId).catch(() => {});
     await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
-    t = { targetId, sessionId }; tabs.set(user, t);
+    t = { targetId, sessionId, browserContextId }; tabs.set(user, t);
   }
   t.used = Date.now();
   return t;
 }
 
 setInterval(() => {
-  for (const [u, t] of tabs) if (Date.now() - t.used > IDLE_MS) { cdp('Target.closeTarget', { targetId: t.targetId }).catch(() => {}); tabs.delete(u); }
+  for (const [u, t] of tabs) if (Date.now() - t.used > IDLE_MS) { cdp('Target.disposeBrowserContext', { browserContextId: t.browserContextId }).catch(() => {}); tabs.delete(u); }
   if (proc && !tabs.size) stop();
 }, 60e3).unref();
 
@@ -128,7 +158,7 @@ async function snapshot(t) { return evaluate(t, SNAPSHOT); }
 async function shot(t, dataDir, user) {
   const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 70, optimizeForSpeed: true }, t.sessionId, 15000);
   const dir = path.join(dataDir, 'shots'); fs.mkdirSync(dir, { recursive: true });
-  const name = user + '-' + crypto.randomBytes(6).toString('hex') + '.jpg';
+  const name = user + '-' + crypto.randomBytes(16).toString('hex') + '.jpg';
   fs.writeFileSync(path.join(dir, name), Buffer.from(data, 'base64'));
   // keep the last 40 screenshots per user
   const mine = fs.readdirSync(dir).filter(f => f.startsWith(user + '-')).map(f => ({ f, m: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.m - a.m);
@@ -145,6 +175,11 @@ function safeUrl(u) {
   if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|0\.|\[)/.test(h) || h.endsWith('.internal') || h.endsWith('.local')) throw new Error('That address is not allowed');
   return u;
 }
+async function checkedUrl(u) {
+  u = safeUrl(u);
+  if (!(await netguard.urlAllowed(u))) throw new Error('That address is not allowed (only public websites)');
+  return u;
+}
 
 async function result(t, dataDir, user, extra = {}) {
   const s = await snapshot(t);
@@ -155,7 +190,7 @@ async function result(t, dataDir, user, extra = {}) {
 }
 
 async function open(user, dataDir, url) {
-  const t = await tab(user, dataDir); url = safeUrl(url);
+  url = await checkedUrl(url); const t = await tab(user, dataDir);
   await cdp('Page.navigate', { url }, t.sessionId); await settle(t);
   return result(t, dataDir, user);
 }

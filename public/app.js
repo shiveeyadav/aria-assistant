@@ -180,7 +180,7 @@ document.getElementById('panel').addEventListener('click', async e => {
     else if (d.dcode) { const r = await api('/devices/code', { body: {} }); $('#dCode').innerHTML = `Your code: <b style="font-size:20px;letter-spacing:3px">${r.code}</b> (valid 10 minutes)`; return; }
     else if (d.drm) { if (!confirm('Remove this Chrome helper?')) return; S = await api('/devices/remove', { body: { id: d.drm } }); }
     else if (d.dtest) { const r = await api('/devices/test', { body: {} }).catch(e => ({ error: e.message })); toast(r.error ? r.error : 'Your Chrome answered ✓'); return; }
-    else if (d.gcon) { location.href = '/api/google/connect?token=' + encodeURIComponent(token); return; }
+    else if (d.gcon) { const r = await api('/google/start', { body: {} }); location.href = r.url; return; }
     else if (d.gdis) { if (!confirm('Disconnect Gmail?')) return; S = await api('/google/disconnect', { body: {} }); }
     else if (d.ap) { const body = document.querySelector(`[data-body="${d.ap}"]`)?.value; S = await api('/approvals/' + d.ap, { body: { approve: d.ok === '1', body } }); toast(d.ok === '1' ? 'Approved' : 'Declined'); }
     else return;

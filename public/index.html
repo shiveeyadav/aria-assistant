@@ -15,10 +15,12 @@
     <div class="mark">a</div>
     <h1>Aria</h1>
     <p class="sub">A personal agent that remembers, reminds and gets things done — with your OK.</p>
-    <input id="aName" autocomplete="username" placeholder="Username" required>
+    <input id="aName" autocomplete="username" placeholder="Username or e-mail" required>
+    <input id="aEmail" type="email" autocomplete="email" placeholder="E-mail (to reset your password)" class="hidden">
     <input id="aPass" type="password" autocomplete="current-password" placeholder="Password" required>
     <button type="submit" id="aBtn">Sign in</button>
     <button type="button" id="aSwitch" class="link">New here? Create an account</button>
+    <button type="button" id="aForgot" class="link">Forgot password?</button>
     <p id="aErr" class="err"></p>
   </form>
 </div>
@@ -87,6 +89,7 @@
       <h4>Morning briefing</h4>
       <label class="hint" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="briefOn"> Every day at 8:00, Aria sends your plan for the day, money and new email to "From Aria"</label>
       <h4>Account</h4>
+      <p class="hint" id="emailNote"></p><div class="row"><input id="accEmail" type="email" placeholder="Your e-mail" style="flex:1"><button id="accEmailSave">Save e-mail</button></div>
       <div class="row"><button data-logout="1" class="no">Log out</button><button data-delacct="1" class="no">Delete my account</button></div>
       <h4>What Aria can do</h4>
       <p class="hint">Search the web and read pages, check and send your Gmail (after you connect it), keep reminders, track money and remember things about you. Emails are only sent after you tap Approve.</p>

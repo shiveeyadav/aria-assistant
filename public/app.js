@@ -27,14 +27,19 @@ async function api(path, opts = {}) {
 }
 
 // ---------- auth ----------
-$('#aSwitch').onclick = () => { registering = !registering; $('#aBtn').textContent = registering ? 'Create account' : 'Sign in'; $('#aSwitch').textContent = registering ? 'Have an account? Sign in' : 'New here? Create an account'; $('#aErr').textContent = ''; };
+$('#aSwitch').onclick = () => { registering = !registering; $('#aEmail').classList.toggle('hidden', !registering); $('#aEmail').required = registering; $('#aName').placeholder = registering ? 'Username' : 'Username or e-mail'; $('#aBtn').textContent = registering ? 'Create account' : 'Sign in'; $('#aSwitch').textContent = registering ? 'Have an account? Sign in' : 'New here? Create an account'; $('#aErr').textContent = ''; };
 $('#authForm').onsubmit = async e => {
   e.preventDefault(); $('#aErr').textContent = '';
+  if (resetT) { try { const j = await api('/reset', { body: { t: resetT, password: $('#aPass').value } }); resetT = null; history.replaceState(null, '', '/'); token = j.token; localStorage.setItem('aria_token', token); location.reload(); } catch (err) { $('#aErr').textContent = err.message; } return; }
   try {
-    const j = await api(registering ? '/register' : '/login', { body: { name: $('#aName').value, password: $('#aPass').value } });
+    const j = await api(registering ? '/register' : '/login', { body: { name: $('#aName').value, password: $('#aPass').value, email: $('#aEmail').value } });
     token = j.token; localStorage.setItem('aria_token', token); boot();
   } catch (err) { $('#aErr').textContent = err.message; }
 };
+$('#aForgot').onclick = async () => { const who = $('#aName').value.trim(); if (!who) { $('#aErr').textContent = 'Type your username or e-mail first, then tap Forgot password.'; return $('#aName').focus(); }
+  try { const j = await api('/forgot', { body: { who } }); $('#aErr').textContent = j.email ? 'If that account has an e-mail, a reset link is on its way. Check your inbox (and spam).' : 'Password reset by e-mail is not switched on yet.'; } catch (e) { $('#aErr').textContent = e.message; } };
+let resetT = location.pathname === '/reset' ? new URLSearchParams(location.search).get('t') : null;
+if (resetT) { $('#aName').classList.add('hidden'); $('#aName').required = false; $('#aSwitch').classList.add('hidden'); $('#aForgot').classList.add('hidden'); $('#aPass').placeholder = 'New password (at least 6 characters)'; $('#aPass').autocomplete = 'new-password'; $('#aBtn').textContent = 'Save new password'; }
 function logout() { token = ''; localStorage.removeItem('aria_token'); $('#app').classList.add('hidden'); $('#auth').classList.remove('hidden'); }
 $('#logout').onclick = logout;
 
@@ -158,6 +163,8 @@ function renderPanel() {
   $('#dList').innerHTML = dv.map(d => `<li><div class="grow">${esc(d.name)}<small class="${d.online ? 'due' : 'late'}">${d.online ? 'Online' : 'Offline'}</small></div>${d.online ? `<button class="chip" data-dtest="1">Test</button>` : ''}<button class="del" data-drm="${d.id}" aria-label="Remove">×</button></li>`).join('');
 
   $('#briefOn').checked = S.settings.briefing !== false;
+  $('#accEmail').value = S.email || ''; $('#emailNote').textContent = S.email ? 'Password resets go to this e-mail.' : '⚠ Add your e-mail so you can reset your password if you forget it.';
+  $('#accEmailSave').onclick = async () => { try { S = await api('/settings', { body: { email: $('#accEmail').value } }); toast('E-mail saved'); $('#emailNote').textContent = 'Password resets go to this e-mail.'; } catch (e) { toast(e.message); } };
   $('#briefOn').onchange = async e => { try { S = await api('/settings', { body: { briefing: e.target.checked } }); toast(e.target.checked ? 'Morning briefing on' : 'Morning briefing off'); } catch (err) { toast(err.message); } };
 
   $('#memList').innerHTML = S.memory.slice().reverse().map(x => `<li><div class="grow">${esc(x.text)}</div><button class="del" data-delmem="${x.id}" aria-label="Forget">×</button></li>`).join('') || '<li class="empty">Nothing yet. Aria saves facts you share, like your partner\'s name or your gym days.</li>';
@@ -191,4 +198,4 @@ $('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#tas
 $('#memForm').onsubmit = async e => { e.preventDefault(); const text = $('#memText').value.trim(); if (!text) return; S = await api('/memory', { body: { text } }); $('#memText').value = ''; renderPanel(); };
 
 setInterval(async () => { if (!token || busy || document.hidden) return; try { S = await api('/state'); renderPanel(); } catch (e) {} }, 30000);
-boot();
+if (resetT) logout(); else boot();

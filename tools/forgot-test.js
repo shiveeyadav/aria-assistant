@@ -1,0 +1,22 @@
+// E-mail at sign-up, forgot password through a fake Resend, reset, log in with e-mail. Starts its own server.
+const { spawn } = require('child_process'), http = require('http'), fs = require('fs');
+const PORT = 3961, B = 'http://127.0.0.1:' + PORT; let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? 'PASS ' : 'FAIL ') + m); };
+const mails = []; const fake = http.createServer((q, r) => { let b = ''; q.on('data', c => b += c); q.on('end', () => { mails.push(JSON.parse(b)); r.end('{"id":"1"}'); }); }).listen(4991);
+fs.rmSync('/tmp/ariaf', { recursive: true, force: true });
+const srv = spawn('node', ['server.js'], { env: { ...process.env, PORT, DATA_DIR: '/tmp/ariaf', PUBLIC_URL: B, RESEND_API_KEY: 'x', RESEND_API: 'http://127.0.0.1:4991/' }, stdio: 'ignore' });
+const j = async (p, b, t) => { const r = await fetch(B + '/api' + p, { method: b ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(t ? { Authorization: 'Bearer ' + t } : {}) }, body: b ? JSON.stringify(b) : undefined }); return { s: r.status, d: await r.json().catch(() => ({})) }; };
+(async () => { await new Promise(r => setTimeout(r, 900));
+  let r = await j('/register', { name: 'ana', password: 'secret1' }); ok(r.s === 400 && /e-mail/.test(r.d.error), 'e-mail needed to sign up');
+  r = await j('/register', { name: 'ana', password: 'secret1', email: 'Ana@X.com' }); ok(r.s === 200, 'sign up'); const T0 = r.d.token;
+  r = await j('/state', null, T0); ok(r.d.email === 'ana@x.com', 'e-mail saved');
+  r = await j('/login', { name: 'ana@x.com', password: 'secret1' }); ok(r.s === 200, 'log in with e-mail');
+  r = await j('/forgot', { who: 'nobody' }); ok(r.s === 200 && !mails.length, 'unknown account: same answer, no mail');
+  r = await j('/forgot', { who: 'ana' }); await new Promise(r => setTimeout(r, 300)); ok(r.s === 200 && mails.length === 1 && mails[0].to[0] === 'ana@x.com', 'reset mail sent');
+  const t = mails[0].html.match(/reset\?t=([0-9a-f]+)/)[1];
+  r = await j('/reset', { t, password: 'newpass1' }); ok(r.s === 200 && r.d.token && r.d.token !== T0, 'reset gives a new token');
+  r = await j('/state', null, T0); ok(r.s === 401, 'old session signed out');
+  r = await j('/reset', { t, password: 'again12' }); ok(r.s === 400, 'link works once');
+  r = await j('/login', { name: 'ana', password: 'newpass1' }); ok(r.s === 200, 'log in with new password');
+  r = await j('/settings', { email: 'bad' }, r.d.token); ok(r.s === 400, 'bad e-mail refused in settings');
+  console.log(`\n${pass} passed, ${fail} failed`); srv.kill(); fake.close(); process.exit(fail ? 1 : 0);
+})();

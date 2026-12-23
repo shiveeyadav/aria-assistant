@@ -19,6 +19,9 @@ const MAX_STEPS = 10;
 const G_ID = process.env.GOOGLE_CLIENT_ID || '';
 const G_SECRET = process.env.GOOGLE_CLIENT_SECRET || '';
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+const RESEND = process.env.RESEND_API_KEY || '', MAIL_FROM = process.env.MAIL_FROM || 'Aria <onboarding@resend.dev>';
+const EMAIL_RE = /^[^\s@,]+@[^\s@,]+\.[^\s@,]{2,}$/;
+async function sendMail(to, subject, html) { if (!RESEND || !to) return false; try { const r = await fetch(process.env.RESEND_API || 'https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + RESEND, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html }), signal: AbortSignal.timeout(10000) }); return r.ok; } catch (e) { return false; } }
 const G_SCOPES = 'https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send openid email';
 const oauthStates = new Map(); // state -> {user, at}
 const gStarts = new Map();     // one-time nonce -> {user, at}: starts Gmail connect without a login token in the URL
@@ -492,7 +495,7 @@ function body(req) {
 function chatMeta(c) { return { id: c.id, title: c.title, inbox: !!c.inbox, updated: c.updated }; }
 function state(u) {
   return {
-    name: u.name, settings: u.settings, memory: u.memory,
+    name: u.name, email: u.email || '', settings: u.settings, memory: u.memory,
     tasks: u.tasks.filter(t => !t.done || Date.now() - Date.parse(t.at) < 7 * 864e5),
     expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30),
     approvals: u.approvals.slice(-30).reverse(),
@@ -519,19 +522,31 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/health') return send(res, 200, { ok: true, ai: !!MM_KEY, model: MM_MODEL, browser: browser.available() });
       if (p === '/api/register' || p === '/api/login') {
         const name = String(b.name || '').trim().toLowerCase(), pw = String(b.password || '');
-        if (!/^[a-z0-9_.-]{3,24}$/.test(name) || pw.length < 6) return send(res, 400, { error: 'Username 3-24 letters/numbers, password at least 6 characters' });
+        if (!(/^[a-z0-9_.-]{3,24}$/.test(name) || (p === '/api/login' && EMAIL_RE.test(name))) || pw.length < 6) return send(res, 400, { error: 'Username 3-24 letters/numbers, password at least 6 characters' });
         const ip = clientIp(req);
-        if (limited('ip:' + ip, 20, 15 * 60e3) || limited('user:' + name, 8, 15 * 60e3)) return send(res, 429, { error: 'Too many tries. Wait 15 minutes and try again.' });
+        if (limited('ip:' + ip, 20, 15 * 60e3) || limited('user:' + name.slice(0, 120), 8, 15 * 60e3)) return send(res, 429, { error: 'Too many tries. Wait 15 minutes and try again.' });
         if (p === '/api/register') {
           hit('ip:' + ip);
           if (db.users[name]) return send(res, 409, { error: 'That username is taken' });
-          db.users[name] = newUser(name, pw); save();
+          const em = String(b.email || '').trim().toLowerCase(); if (!EMAIL_RE.test(em)) return send(res, 400, { error: 'Add your e-mail, so you can reset your password if you forget it' });
+          db.users[name] = newUser(name, pw); db.users[name].email = em; save();
           return send(res, 200, { token: db.users[name].token });
         }
-        const u = db.users[name];
+        const u = db.users[name] || Object.values(db.users).find(x => x.email && x.email === String(b.name || '').trim().toLowerCase());
         if (!u || hash(pw, u.salt) !== u.pass) { hit('ip:' + ip); hit('user:' + name); return send(res, 401, { error: 'Wrong username or password' }); }
         return send(res, 200, { token: u.token });
       }
+      if (p === '/api/forgot') { // same answer whether or not the account exists
+        const ip = clientIp(req); if (limited('forgot:' + ip, 5, 36e5)) return send(res, 429, { error: 'Too many tries. Wait an hour and try again.' }); hit('forgot:' + ip);
+        const who = String(b.who || '').trim().toLowerCase(), u = db.users[who] || Object.values(db.users).find(x => x.email && x.email === who);
+        if (u && u.email) { const t = crypto.randomBytes(24).toString('hex'); db.resets = db.resets || {}; for (const [k, v] of Object.entries(db.resets)) if (v.user === u.name || Date.now() - v.at > 36e5) delete db.resets[k]; db.resets[t] = { user: u.name, at: Date.now() }; save();
+          const link = (PUBLIC_URL || 'https://' + req.headers.host) + '/reset?t=' + t;
+          sendMail(u.email, 'Reset your Aria password', `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1f2a24"><h2 style="margin:0 0 12px">Reset your password</h2><p>Someone (hopefully you) asked to reset the Aria password for <b>${u.name}</b>. The link works for 1 hour.</p><p style="margin:24px 0"><a href="${link}" style="background:#2f6b4f;color:#fff;padding:12px 20px;border-radius:10px;text-decoration:none;font-weight:700">Choose a new password</a></p><p style="color:#667;font-size:13px">If you did not ask for this, ignore this e-mail.</p></div>`); }
+        return send(res, 200, { ok: true, email: !!RESEND }); }
+      if (p === '/api/reset') { const r = (db.resets || {})[String(b.t || '')], u = r && db.users[r.user];
+        if (!r || Date.now() - r.at > 36e5 || !u) return send(res, 400, { error: 'This link has expired. Ask for a new one.' });
+        const pw = String(b.password || ''); if (pw.length < 6) return send(res, 400, { error: 'Password at least 6 characters' });
+        u.salt = id(); u.pass = hash(pw, u.salt); u.token = crypto.randomBytes(24).toString('hex'); delete db.resets[String(b.t)]; save(); return send(res, 200, { token: u.token }); }
       if ((m0 = p.match(/^\/api\/shots\/([a-z0-9_.-]+-(?:[0-9a-f]{12}|[0-9a-f]{32})\.jpg)$/))) {
         const f = path.join(DATA_DIR, 'shots', m0[1]);
         if (!fs.existsSync(f)) return send(res, 404, { error: 'gone' });
@@ -607,6 +622,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();
         if (typeof b.briefing === 'boolean') u.settings.briefing = b.briefing;
+        if (b.email !== undefined) { const em = String(b.email || '').trim().toLowerCase(); if (!EMAIL_RE.test(em)) return send(res, 400, { error: 'That e-mail does not look right' }); u.email = em; }
         if (b.timezone) { try { new Date().toLocaleString('en', { timeZone: b.timezone }); u.settings.timezone = b.timezone; } catch (e) {} }
         save(); return send(res, 200, state(u));
       }

@@ -459,6 +459,7 @@ setInterval(async () => {
     try {
       const text = await briefing(u), c = inbox(u);
       c.messages.push({ role: 'assistant', content: text, at: now() }); c.updated = now();
+      u.notifications = u.notifications.filter(n => !(n.text === 'Your morning briefing is ready' && !n.read)).slice(-50); // one briefing notice, not one per missed day
       u.notifications.push({ id: id(), text: 'Your morning briefing is ready', at: now(), read: false });
     } catch (e) { console.error('briefing', e.message); }
   }
@@ -495,7 +496,7 @@ function state(u) {
     tasks: u.tasks.filter(t => !t.done || Date.now() - Date.parse(t.at) < 7 * 864e5),
     expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30),
     approvals: u.approvals.slice(-30).reverse(),
-    notifications: u.notifications.filter(n => !n.read),
+    notifications: [...new Map(u.notifications.filter(n => !n.read).map(n => [n.text, n])).values()].slice(-5),
     chats: Object.values(u.chats).sort((a, b) => b.updated.localeCompare(a.updated)).map(chatMeta),
     ai: !!MM_KEY,
     google: { available: !!(G_ID && G_SECRET && PUBLIC_URL), connected: !!u.google, email: u.google ? u.google.email : '' },

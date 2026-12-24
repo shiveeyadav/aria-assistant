@@ -673,8 +673,8 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/briefing' && req.method === 'POST') return send(res, 200, { text: await briefing(u) });
       if (p === '/api/phone' && req.method === 'POST') { // send a 6-digit code to prove the number is theirs
         const n = String(b.number || '').replace(/[\s()-]/g, ''), via = b.via === 'whatsapp' ? 'whatsapp' : 'sms'; if (!/^\+[1-9]\d{7,14}$/.test(n)) return send(res, 400, { error: 'Write the number with the country code, like +447700900123' });
-        if (!channels()[via]) return send(res, 400, { error: 'That is not switched on on this server yet.' }); if (limited('phone:' + u.name, 5, 36e5)) return send(res, 429, { error: 'Too many codes. Try again in an hour.' }); hit('phone:' + u.name);
-        const code = String(crypto.randomInt(100000, 1000000)); try { await twilioSend(via, n, `Your Aria code is ${code}`); } catch (e) { return send(res, 502, { error: e.message }); }
+        if (!channels()[via]) return send(res, 400, { error: 'That is not switched on on this server yet.' }); if (limited('phone:' + u.name, 5, 36e5)) return send(res, 429, { error: 'Too many codes. Try again in an hour.' });
+        const code = String(crypto.randomInt(100000, 1000000)); try { await twilioSend(via, n, `Your Aria code is ${code}`); } catch (e) { return send(res, 502, { error: e.message }); } hit('phone:' + u.name); // only codes that were really sent count
         u.phone = { number: n, verified: false, code: hash(code, u.salt), via, exp: Date.now() + 10 * 60e3, tries: 0 }; save(); return send(res, 200, state(u)); }
       if (p === '/api/phone/verify' && req.method === 'POST') { const ph = u.phone; if (!ph || ph.verified || !ph.code) return send(res, 400, { error: 'Ask for a code first.' });
         if (Date.now() > ph.exp || ph.tries >= 5) return send(res, 400, { error: 'That code has expired. Ask for a new one.' }); ph.tries++;

@@ -91,6 +91,12 @@
         Aria then works in her own window in your Chrome, signed in like you. She never types passwords or card numbers.</details>
       <h4>Morning briefing</h4>
       <label class="hint" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="briefOn"> Every day at 8:00, Aria sends your plan for the day, money and new email to "From Aria"</label>
+      <div class="row"><button id="briefPlay" class="chip">🔊 Hear today's briefing</button><button id="briefStop" class="chip no" hidden>■ Stop</button></div>
+      <h4>Reminders</h4>
+      <p class="hint" id="remNote">Where should Aria send reminders (and your briefing)?</p>
+      <div class="row"><select id="remVia" style="flex:1"><option value="app">Only in Aria</option><option value="email">E-mail</option><option value="sms">Text message (SMS)</option><option value="whatsapp">WhatsApp</option></select></div>
+      <div id="phoneBox"></div>
+      <label class="hint" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="briefOut"> Also send my morning briefing there</label>
       <h4>Account</h4>
       <p class="hint" id="emailNote"></p><div class="row"><input id="accEmail" type="email" placeholder="Your e-mail" style="flex:1"><button id="accEmailSave">Save e-mail</button></div>
       <div class="row"><button data-logout="1" class="no">Log out</button><button data-delacct="1" class="no">Delete my account</button></div>

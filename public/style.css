@@ -125,3 +125,4 @@ details.hint ol{padding-left:18px;margin:6px 0}
 .goal{border:1px solid var(--line,#ddd);border-radius:12px;padding:10px 12px;margin:8px 0}.goal .gh{display:flex;justify-content:space-between;gap:8px}.goal .gbar{height:6px;border-radius:3px;background:#0001;margin:8px 0}.goal .gbar i{display:block;height:100%;border-radius:3px;background:var(--accent,#2f6b4f)}
 .goal ol{list-style:none;padding:0;margin:0}.goal li{display:flex;gap:8px;align-items:flex-start;padding:4px 0}.goal li.done span{text-decoration:line-through;opacity:.6}.goal.achieved{opacity:.75}
 .bar.bud{position:relative}.bar.bud.near .t{background:#e0a100}.bar.bud.over .t{background:#c62828}.bar.bud{padding-right:26px}.bar.bud .del{position:absolute;right:0;top:-2px}
+#remVia,#phVia{padding:10px 12px;border-radius:12px;border:1px solid #dfe5e2;background:#fff;font:inherit;color:inherit}

@@ -454,6 +454,20 @@ async function agent(u, chat, userText) {
   return events;
 }
 
+// ---------- reminders outside the app: e-mail (Resend), SMS or WhatsApp (Twilio) ----------
+const TW_SID = process.env.TWILIO_ACCOUNT_SID || '', TW_TOKEN = process.env.TWILIO_AUTH_TOKEN || '', TW_SMS = process.env.TWILIO_SMS_FROM || '', TW_WA = process.env.TWILIO_WHATSAPP_FROM || '';
+const TW_API = (process.env.TWILIO_API || 'https://api.twilio.com/2010-04-01/').replace(/\/?$/, '/');
+const channels = () => ({ email: !!RESEND, sms: !!(TW_SID && TW_TOKEN && TW_SMS), whatsapp: !!(TW_SID && TW_TOKEN && TW_WA) });
+async function twilioSend(via, to, body) { const from = via === 'whatsapp' ? 'whatsapp:' + TW_WA.replace(/^whatsapp:/, '') : TW_SMS;
+  const r = await fetch(TW_API + 'Accounts/' + TW_SID + '/Messages.json', { method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from(TW_SID + ':' + TW_TOKEN).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ To: (via === 'whatsapp' ? 'whatsapp:' : '') + to, From: from, Body: body.slice(0, 1500) }), signal: AbortSignal.timeout(15000) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.message || 'Could not send the message'); return j.sid; }
+const plain = t => String(t).replace(/\*\*/g, '').replace(/[`#>]/g, '');
+async function sendOut(u, text, subject) { const v = (u.settings || {}).remindVia || 'app';
+  try { if (v === 'email' && u.email && channels().email) await sendMail(u.email, subject || 'Reminder from Aria', `<div style="font-family:Arial,sans-serif;max-width:520px;white-space:pre-wrap">${escHtml(plain(text))}</div>`);
+    else if ((v === 'sms' || v === 'whatsapp') && channels()[v] && u.phone && u.phone.verified) await twilioSend(v, u.phone.number, plain(text)); else return false;
+    return true; } catch (e) { console.error('send out', v, e.message); return false; } }
+const escHtml = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // ---------- background: reminders keep working after the app is closed ----------
 function inbox(u) {
   let c = Object.values(u.chats).find(c => c.inbox);
@@ -500,6 +514,7 @@ setInterval(async () => {
       c.messages.push({ role: 'assistant', content: text, at: now() }); c.updated = now();
       u.notifications = u.notifications.filter(n => !(n.text === 'Your morning briefing is ready' && !n.read)).slice(-50); // one briefing notice, not one per missed day
       u.notifications.push({ id: id(), text: 'Your morning briefing is ready', at: now(), read: false });
+      if (u.settings.briefOut) sendOut(u, text, 'Your morning briefing');
     } catch (e) { console.error('briefing', e.message); }
   }
   if (changed) save();
@@ -513,7 +528,7 @@ setInterval(() => {
       t.notified = true; changed = true;
       const text = `⏰ Reminder: **${t.title}**${t.notes ? ' — ' + t.notes : ''}`;
       const c = inbox(u); c.messages.push({ role: 'assistant', content: text, at: now() }); c.updated = now();
-      u.notifications.push({ id: id(), text: t.title, at: now(), read: false });
+      u.notifications.push({ id: id(), text: t.title, at: now(), read: false }); sendOut(u, `⏰ Reminder: ${t.title}${t.notes ? ' — ' + t.notes : ''}`, 'Reminder: ' + t.title);
     }
   }
   if (changed) save();
@@ -531,7 +546,7 @@ function body(req) {
 function chatMeta(c) { return { id: c.id, title: c.title, inbox: !!c.inbox, updated: c.updated }; }
 function state(u) {
   return {
-    name: u.name, email: u.email || '', settings: u.settings, memory: u.memory,
+    name: u.name, email: u.email || '', settings: u.settings, memory: u.memory, channels: channels(), phone: u.phone ? { number: u.phone.number, verified: !!u.phone.verified, via: u.phone.via } : null,
     tasks: u.tasks.filter(t => !t.done || Date.now() - Date.parse(t.at) < 7 * 864e5),
     expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30), goals: (u.goals || []).filter(g => g.status === 'active' || Date.now() - Date.parse(g.at) < 30 * 864e5),
     approvals: u.approvals.slice(-30).reverse(),
@@ -655,9 +670,23 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/devices/remove' && req.method === 'POST') { u.devices = (u.devices || []).filter(d => d.id !== b.id); save(); return send(res, 200, state(u)); }
       if (p === '/api/devices/test' && req.method === 'POST') { const r = await mychrome.run(u, 'ping', {}, 20e3); return send(res, r.error ? 409 : 200, r); }
       if (p === '/api/state') return send(res, 200, state(u));
+      if (p === '/api/briefing' && req.method === 'POST') return send(res, 200, { text: await briefing(u) });
+      if (p === '/api/phone' && req.method === 'POST') { // send a 6-digit code to prove the number is theirs
+        const n = String(b.number || '').replace(/[\s()-]/g, ''), via = b.via === 'whatsapp' ? 'whatsapp' : 'sms'; if (!/^\+[1-9]\d{7,14}$/.test(n)) return send(res, 400, { error: 'Write the number with the country code, like +447700900123' });
+        if (!channels()[via]) return send(res, 400, { error: 'That is not switched on on this server yet.' }); if (limited('phone:' + u.name, 5, 36e5)) return send(res, 429, { error: 'Too many codes. Try again in an hour.' }); hit('phone:' + u.name);
+        const code = String(crypto.randomInt(100000, 1000000)); try { await twilioSend(via, n, `Your Aria code is ${code}`); } catch (e) { return send(res, 502, { error: e.message }); }
+        u.phone = { number: n, verified: false, code: hash(code, u.salt), via, exp: Date.now() + 10 * 60e3, tries: 0 }; save(); return send(res, 200, state(u)); }
+      if (p === '/api/phone/verify' && req.method === 'POST') { const ph = u.phone; if (!ph || ph.verified || !ph.code) return send(res, 400, { error: 'Ask for a code first.' });
+        if (Date.now() > ph.exp || ph.tries >= 5) return send(res, 400, { error: 'That code has expired. Ask for a new one.' }); ph.tries++;
+        if (hash(String(b.code || '').trim(), u.salt) !== ph.code) { save(); return send(res, 400, { error: 'Wrong code.' }); }
+        ph.verified = true; delete ph.code; u.settings.remindVia = ph.via; save(); return send(res, 200, state(u)); }
+      if (p === '/api/phone/remove' && req.method === 'POST') { u.phone = null; if (['sms', 'whatsapp'].includes(u.settings.remindVia)) u.settings.remindVia = 'app'; save(); return send(res, 200, state(u)); }
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();
-        if (typeof b.briefing === 'boolean') u.settings.briefing = b.briefing;
+        if (typeof b.briefing === 'boolean') u.settings.briefing = b.briefing; if (typeof b.briefOut === 'boolean') u.settings.briefOut = b.briefOut;
+        if (b.remindVia !== undefined) { const v = String(b.remindVia); if (!['app', 'email', 'sms', 'whatsapp'].includes(v)) return send(res, 400, { error: 'Unknown channel' });
+          if (v !== 'app' && !channels()[v]) return send(res, 400, { error: 'That is not switched on on this server yet.' }); if (v === 'email' && !u.email) return send(res, 400, { error: 'Add your e-mail first.' });
+          if ((v === 'sms' || v === 'whatsapp') && !(u.phone && u.phone.verified)) return send(res, 400, { error: 'Add and confirm your phone number first.' }); u.settings.remindVia = v; }
         if (b.email !== undefined) { const em = String(b.email || '').trim().toLowerCase(); if (!EMAIL_RE.test(em)) return send(res, 400, { error: 'That e-mail does not look right' }); u.email = em; }
         if (b.timezone) { try { new Date().toLocaleString('en', { timeZone: b.timezone }); u.settings.timezone = b.timezone; } catch (e) {} }
         save(); return send(res, 200, state(u));

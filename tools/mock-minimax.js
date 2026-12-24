@@ -1,0 +1,12 @@
+require('http').createServer((q,r)=>{let b='';q.on('data',d=>b+=d);q.on('end',()=>{const j=JSON.parse(b); const m=j.messages; const last=m[m.length-1];
+ const userText=[...m].reverse().find(x=>x.role==='user').content.toLowerCase();
+ const call=(name,args)=>({role:'assistant',content:'',tool_calls:[{id:'c'+Date.now(),type:'function',function:{name,arguments:JSON.stringify(args)}}]});
+ let msg;
+ if(last.role==='tool') msg={role:'assistant',content:'Done ✅ **'+JSON.parse(last.content).title+'**\n\n- point one\n- point two'};
+ else if(userText.includes('remember')) msg=call('remember',{fact:'Sister is Priya'});
+ else if(userText.includes('remind')) msg=call('create_task',{title:'Call the bank',due:new Date(Date.now()+864e5).toISOString()});
+ else if(userText.includes('spent')) msg=call('log_expense',{amount:12.5,category:'food',note:'Lunch'});
+ else if(userText.includes('email')) msg=call('request_approval',{kind:'email',title:'Email Sam',to:'sam@example.com',subject:'Running late',body:'Hi Sam, I will be 10 minutes late.'});
+ else if(userText.includes('open')) msg=call('browser_open',{url:'http://127.0.0.1:3955/page.html'});
+ else msg={role:'assistant',content:'Hello! I can help with **tasks**, money and more.'};
+ r.end(JSON.stringify({choices:[{message:msg}]}));});}).listen(3958);

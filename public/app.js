@@ -169,6 +169,21 @@ function renderPanel() {
   $('#dList').innerHTML = dv.map(d => `<li><div class="grow">${esc(d.name)}<small class="${d.online ? 'due' : 'late'}">${d.online ? 'Online' : 'Offline'}</small></div>${d.online ? `<button class="chip" data-dtest="1">Test</button>` : ''}<button class="del" data-drm="${d.id}" aria-label="Remove">×</button></li>`).join('');
 
   $('#briefOn').checked = S.settings.briefing !== false;
+  const CH = S.channels || {}, via = S.settings.remindVia || 'app';
+  [...$('#remVia').options].forEach(o => { o.disabled = o.value !== 'app' && !CH[o.value]; o.textContent = o.textContent.replace(/ \(not set up\)$/, '') + (o.value !== 'app' && !CH[o.value] ? ' (not set up)' : ''); });
+  $('#remVia').value = via; $('#briefOut').checked = !!S.settings.briefOut; $('#briefOut').disabled = via === 'app';
+  const ph = S.phone; $('#phoneBox').innerHTML = (CH.sms || CH.whatsapp) ? (ph && ph.verified ? `<p class="hint">📱 ${esc(ph.number)} confirmed. <button class="chip no" id="phRm">Remove</button></p>`
+    : ph && !ph.verified ? `<div class="row"><input id="phCode" inputmode="numeric" maxlength="6" placeholder="6-digit code" style="flex:1"><button id="phOk">Confirm</button></div><p class="hint">We sent a code to ${esc(ph.number)}. <button class="chip no" id="phRm">Change number</button></p>`
+    : `<div class="row"><input id="phNum" type="tel" placeholder="+44 7700 900123" style="flex:1"><select id="phVia">${CH.sms ? '<option value="sms">SMS</option>' : ''}${CH.whatsapp ? '<option value="whatsapp">WhatsApp</option>' : ''}</select><button id="phSend">Send code</button></div>`) : '';
+  $('#remNote').textContent = via === 'app' ? 'Reminders show up here in Aria. Pick e-mail, SMS or WhatsApp to get them even when Aria is closed.' : via === 'email' ? `Reminders also go to ${S.email || 'your e-mail'}.` : `Reminders also go to ${ph ? ph.number : 'your phone'} by ${via === 'sms' ? 'text message' : 'WhatsApp'}.`;
+  $('#remVia').onchange = async e => { try { S = await api('/settings', { body: { remindVia: e.target.value } }); toast('Saved'); renderPanel(); } catch (err) { toast(err.message); renderPanel(); } };
+  $('#briefOut').onchange = async e => { try { S = await api('/settings', { body: { briefOut: e.target.checked } }); toast('Saved'); } catch (err) { toast(err.message); } };
+  if ($('#phSend')) $('#phSend').onclick = async () => { try { S = await api('/phone', { body: { number: $('#phNum').value, via: $('#phVia').value } }); toast('Code sent'); renderPanel(); } catch (e) { toast(e.message); } };
+  if ($('#phOk')) $('#phOk').onclick = async () => { try { S = await api('/phone/verify', { body: { code: $('#phCode').value } }); toast('Phone confirmed'); renderPanel(); } catch (e) { toast(e.message); } };
+  if ($('#phRm')) $('#phRm').onclick = async () => { S = await api('/phone/remove', { body: {} }); renderPanel(); };
+  $('#briefPlay').onclick = async () => { if (!('speechSynthesis' in window)) return toast('Your browser cannot read aloud.'); $('#briefPlay').disabled = true; $('#briefPlay').textContent = 'Getting your day…';
+    try { const j = await api('/briefing', { body: {} }); speak(j.text.replace(/^- /gm, '').replace(/·/g, ',')); $('#briefStop').hidden = false; } catch (e) { toast(e.message); } $('#briefPlay').disabled = false; $('#briefPlay').textContent = "🔊 Hear today's briefing"; };
+  $('#briefStop').onclick = () => { speechSynthesis.cancel(); $('#briefStop').hidden = true; };
   $('#accEmail').value = S.email || ''; $('#emailNote').textContent = S.email ? 'Password resets go to this e-mail.' : '⚠ Add your e-mail so you can reset your password if you forget it.';
   $('#accEmailSave').onclick = async () => { try { S = await api('/settings', { body: { email: $('#accEmail').value } }); toast('E-mail saved'); $('#emailNote').textContent = 'Password resets go to this e-mail.'; } catch (e) { toast(e.message); } };
   $('#briefOn').onchange = async e => { try { S = await api('/settings', { body: { briefing: e.target.checked } }); toast(e.target.checked ? 'Morning briefing on' : 'Morning briefing off'); } catch (err) { toast(err.message); } };
@@ -211,7 +226,7 @@ if (SR) { $('#micBtn').classList.remove('hidden'); $('#micBtn').onclick = () => 
   rec.onend = () => { $('#micBtn').classList.remove('on'); rec = null; if (input.value.trim()) { speakNext = true; sendMsg(); } };
   rec.onerror = ev => { if (ev.error === 'not-allowed') toast('Allow the microphone to talk to Aria'); };
   rec.start(); }; }
-function speak(text) { if (!('speechSynthesis' in window) || !text) return; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/[*_`#>\[\]]/g, '').replace(/https?:\/\/\S+/g, 'a link').slice(0, 1200)); u.lang = navigator.language || 'en-GB'; speechSynthesis.speak(u); }
+function speak(text) { if (!('speechSynthesis' in window) || !text) return; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/[*_`#>\[\]]/g, '').replace(/https?:\/\/\S+/g, 'a link').slice(0, 3000)); u.lang = navigator.language || 'en-GB'; speechSynthesis.speak(u); }
 $('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#taskTitle').value.trim(); if (!title) return; const v = $('#taskDue').value; S = await api('/tasks', { body: { title, due: v ? new Date(v).toISOString() : undefined } }); $('#taskTitle').value = ''; $('#taskDue').value = ''; renderPanel(); };
 $('#memForm').onsubmit = async e => { e.preventDefault(); const text = $('#memText').value.trim(); if (!text) return; S = await api('/memory', { body: { text } }); $('#memText').value = ''; renderPanel(); };
 

@@ -9,7 +9,7 @@ async def run(tag, vp, mob):
             dlg.append(d.message[:40]); await d.accept('secret12' if d.type=='prompt' else None)
         pg.on('dialog', lambda d: asyncio.ensure_future(on_dialog(d)))
         await pg.goto('http://localhost:3916/'); await pg.screenshot(path=f'/tmp/a_{tag}_0.png')
-        await pg.click('#aSwitch'); await pg.fill('#aName','ui'+tag); await pg.fill('#aPass','secret12'); await pg.click('#aBtn'); await pg.wait_for_timeout(1500)
+        await pg.click('#aSwitch'); await pg.fill('#aName','ui'+tag); await pg.fill('#aPass','secret12'); await pg.fill('#aEmail', 'ui'+tag+'@example.com'); await pg.click('#aBtn'); await pg.wait_for_timeout(1500)
         await pg.screenshot(path=f'/tmp/a_{tag}_1home.png')
         for t in ['hello','remember my sister is Priya','remind me to call the bank tomorrow','I spent 12.50 on lunch','email Sam I am late','open the test shop']:
             await pg.fill('#input',t); await pg.click('#sendBtn'); await pg.wait_for_selector('#typing', state='detached', timeout=40000); await pg.wait_for_timeout(300)

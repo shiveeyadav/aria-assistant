@@ -89,7 +89,7 @@ function renderMsgs(c) {
   const box = $('#msgs');
   if (!c.messages.length) {
     box.innerHTML = `<div class="hello"><h3>Hi${S ? ' ' + esc(S.name) : ''}, what's on your plate?</h3>Tell me what you need to get done, what you spent, or something about you I should remember. I'll ask before sending or buying anything.</div>`;
-    $('#starters').innerHTML = ['Any unread emails today?', 'Open bbc.co.uk and tell me the top story', 'Remind me to call mum tomorrow at 6pm', 'Draft an email to my landlord about the broken heater'].map(s => `<button>${esc(s)}</button>`).join('');
+    $('#starters').innerHTML = ['Any unread emails today?', 'Open bbc.co.uk and tell me the top story', 'Remind me to call mum tomorrow at 6pm', 'Help me save £500 by summer', 'Draft an email to my landlord about the broken heater'].map(s => `<button>${esc(s)}</button>`).join('');
   } else {
     $('#starters').innerHTML = '';
     box.innerHTML = c.messages.map(m => m.role === 'action' ? actLine(m.tool, m.args, m.shot) : `<div class="msg ${m.role} ${m.error ? 'err' : ''}">${m.role === 'user' ? esc(m.content).replace(/\n/g, '<br>') : md(m.content)}</div>`).join('');
@@ -113,6 +113,7 @@ async function sendMsg() {
     const r = await api('/chats/' + chatId + '/send', { body: { text } });
     $('#typing')?.remove();
     for (const ev of r.events) box.insertAdjacentHTML('beforeend', ev.type === 'action' ? actLine(ev.tool, ev.args, ev.shot) : `<div class="msg assistant ${ev.error ? 'err' : ''}">${md(ev.text)}</div>`);
+    if (speakNext) { speakNext = false; const last = [...r.events].reverse().find(ev => ev.type !== 'action' && !ev.error); if (last) speak(last.text); }
     S = r.state; renderSide(); renderPanel();
     $('#chatTitle').textContent = S.chats.find(c => c.id === chatId)?.title || 'Aria';
     if (r.events.some(e => e.tool === 'request_approval')) { showTab('approvals'); if (innerWidth <= 1000) toast('Something needs your OK — open Approvals'); }
@@ -148,9 +149,14 @@ function renderPanel() {
   $('#apList').innerHTML = S.approvals.map(a => `<li class="ap"><span class="kind">${esc(a.kind.toUpperCase())}</span><b>${esc(a.title)}</b>${a.to ? `<span class="meta">To: ${esc(a.to)}</span>` : ''}${a.subject ? `<span class="meta">Subject: ${esc(a.subject)}</span>` : ''}${a.amount != null ? `<span class="meta">Amount: ${money(a.amount)}</span>` : ''}
     ${a.status === 'pending' ? `<textarea data-body="${a.id}">${esc(a.body)}</textarea><div class="btns"><button class="no" data-ap="${a.id}" data-ok="0">Decline</button><button class="yes" data-ap="${a.id}" data-ok="1">Approve</button></div>` : `<div class="meta">${esc(a.body).slice(0, 220)}</div><span class="st ${a.status}">${a.status === 'approved' ? 'Approved' : 'Declined'}</span>`}</li>`).join('') || '<li class="empty">Nothing waiting. When Aria drafts an email, message or purchase, it shows up here for your OK.</li>';
 
+  const G = S.goals || [];
+  $('#goalBox').innerHTML = G.length ? `<h4>Goals</h4>${G.map(g => { const d = g.steps.filter(x => x.done).length; return `<div class="goal ${g.status}"><div class="gh"><b>${esc(g.title)}</b><span>${g.status === 'achieved' ? '🎉 Done' : g.status === 'dropped' ? 'Dropped' : `${d}/${g.steps.length}`}</span></div><div class="gbar"><i style="width:${Math.round(d / g.steps.length * 100)}%"></i></div>
+    <ol>${g.steps.map((st, i) => `<li class="${st.done ? 'done' : ''}"><button class="chk" data-goal="${g.id}" data-step="${i + 1}" data-done="${st.done ? 0 : 1}" aria-label="Toggle step ${i + 1}"></button><span>${esc(st.text)}</span></li>`).join('')}</ol>${g.target ? `<small class="due">By ${esc(g.target)}</small>` : ''}</div>`; }).join('')}<h4>To-dos</h4>` : '<p class="hint">Tell Aria a goal, like "I want to run 5k by March", and she will turn it into a plan you can tick off.</p>';
   const m = S.money, cats = Object.entries(m.by_category).sort((a, b) => b[1] - a[1]), max = cats[0]?.[1] || 1;
   $('#moneyTotal').innerHTML = `${money(m.total)}<small>spent in the last 30 days</small>`;
-  $('#moneyBars').innerHTML = cats.map(([k, v]) => `<div class="bar"><div><span>${esc(k)}</span><span>${money(v)}</span></div><span class="t" style="width:${Math.max(3, v / max * 100)}%"></span></div>`).join('');
+  const B = m.budgets || {}, TM = m.this_month || {};
+  $('#moneyBars').innerHTML = cats.map(([k, v]) => `<div class="bar"><div><span>${esc(k)}</span><span>${money(v)}</span></div><span class="t" style="width:${Math.max(3, v / max * 100)}%"></span></div>`).join('')
+    + (Object.keys(B).length ? `<h4>Monthly budgets</h4>` + Object.entries(B).map(([k, b]) => { const sp = TM[k] || 0, pc = sp / b; return `<div class="bar bud ${pc > 1 ? 'over' : pc > .8 ? 'near' : ''}"><div><span>${esc(k)}</span><span>${money(sp)} of ${money(b)}</span></div><span class="t" style="width:${Math.min(100, Math.max(3, pc * 100))}%"></span><button class="del" data-delbud="${esc(k)}" aria-label="Remove ${esc(k)} budget">×</button></div>`; }).join('') : '');
   $('#expList').innerHTML = S.expenses.map(e => `<li><div class="grow">${money(e.amount)} · ${esc(e.category)}${e.note ? `<small>${esc(e.note)}</small>` : ''}<small>${esc(e.date)}</small></div><button class="del" data-delexp="${e.id}" aria-label="Delete">×</button></li>`).join('') || '<li class="empty">Tell Aria what you spend, like "£4 coffee", and it adds up here.</li>';
 
   const g = S.google || {};
@@ -194,6 +200,18 @@ document.getElementById('panel').addEventListener('click', async e => {
     renderPanel();
   } catch (err) { toast(err.message); }
 });
+document.addEventListener('click', async e => { const g = e.target.closest('[data-goal]'); if (g) { S = await api('/goals/' + g.dataset.goal, { body: { step: +g.dataset.step, done: g.dataset.done === '1' } }); renderPanel(); }
+  const d = e.target.closest('[data-delbud]'); if (d) { S = await api('/budgets', { body: { category: d.dataset.delbud, amount: 0 } }); renderPanel(); } });
+$('#budForm').onsubmit = async e => { e.preventDefault(); try { S = await api('/budgets', { body: { category: $('#budCat').value, amount: +$('#budAmt').value } }); $('#budCat').value = $('#budAmt').value = ''; renderPanel(); toast('Budget saved'); } catch (er) { toast(er.message); } };
+// voice: talk to Aria (browser speech recognition) and hear replies (speech synthesis)
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition; let rec = null, speakNext = false;
+if (SR) { $('#micBtn').classList.remove('hidden'); $('#micBtn').onclick = () => {
+  if (rec) { rec.stop(); return; } rec = new SR(); rec.lang = navigator.language || 'en-GB'; rec.interimResults = true; rec.continuous = false; $('#micBtn').classList.add('on'); const before = input.value;
+  rec.onresult = ev => { input.value = (before ? before + ' ' : '') + [...ev.results].map(r => r[0].transcript).join(''); };
+  rec.onend = () => { $('#micBtn').classList.remove('on'); rec = null; if (input.value.trim()) { speakNext = true; sendMsg(); } };
+  rec.onerror = ev => { if (ev.error === 'not-allowed') toast('Allow the microphone to talk to Aria'); };
+  rec.start(); }; }
+function speak(text) { if (!('speechSynthesis' in window) || !text) return; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/[*_`#>\[\]]/g, '').replace(/https?:\/\/\S+/g, 'a link').slice(0, 1200)); u.lang = navigator.language || 'en-GB'; speechSynthesis.speak(u); }
 $('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#taskTitle').value.trim(); if (!title) return; const v = $('#taskDue').value; S = await api('/tasks', { body: { title, due: v ? new Date(v).toISOString() : undefined } }); $('#taskTitle').value = ''; $('#taskDue').value = ''; renderPanel(); };
 $('#memForm').onsubmit = async e => { e.preventDefault(); const text = $('#memText').value.trim(); if (!text) return; S = await api('/memory', { body: { text } }); $('#memText').value = ''; renderPanel(); };
 

@@ -50,6 +50,8 @@ function save() {
   }, 200);
 }
 
+// write pending changes before a redeploy stops the server
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { try { if (saveTimer) { clearTimeout(saveTimer); fs.writeFileSync(DB_FILE, JSON.stringify(db)); } } catch (e) {} process.exit(0); });
 const id = () => crypto.randomBytes(6).toString('hex');
 const now = () => new Date().toISOString();
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 32).toString('hex');
@@ -83,6 +85,13 @@ const TOOLS = [
     parameters: { type: 'object', properties: { task_id: { type: 'string' } }, required: ['task_id'] } },
   { name: 'log_expense', description: 'Record money the user spent.',
     parameters: { type: 'object', properties: { amount: { type: 'number' }, category: { type: 'string', description: 'e.g. food, transport, bills, shopping, health, fun, other' }, note: { type: 'string' }, date: { type: 'string', description: 'ISO date, default today' } }, required: ['amount', 'category'] } },
+  { name: 'set_goal', description: 'Turn a longer-term goal into a step-by-step action plan the user can tick off (e.g. "run a 10k in March", "save £2,000 by summer", "learn Spanish basics"). Give 3 to 8 concrete, small steps in order. Set checkin to how often to nudge them in the morning briefing.',
+    parameters: { type: 'object', properties: { title: { type: 'string' }, steps: { type: 'array', items: { type: 'string' } }, target_date: { type: 'string', description: 'ISO date, optional' }, checkin: { type: 'string', enum: ['daily', 'weekly', 'none'] } }, required: ['title', 'steps'] } },
+  { name: 'update_goal', description: 'Mark a goal step done or not done, add steps, or close a goal as achieved or dropped.',
+    parameters: { type: 'object', properties: { goal_id: { type: 'string' }, step: { type: 'number', description: '1-based step number to mark' }, done: { type: 'boolean' }, add_steps: { type: 'array', items: { type: 'string' } }, status: { type: 'string', enum: ['active', 'achieved', 'dropped'] } }, required: ['goal_id'] } },
+  { name: 'list_goals', description: 'List the user\'s goals with their plans and progress.', parameters: { type: 'object', properties: {} } },
+  { name: 'set_budget', description: 'Set or remove a monthly spending budget for a category (amount 0 removes it).',
+    parameters: { type: 'object', properties: { category: { type: 'string' }, amount: { type: 'number' } }, required: ['category', 'amount'] } },
   { name: 'spending_summary', description: 'Summarise the user\'s spending by category for a period.',
     parameters: { type: 'object', properties: { days: { type: 'number', description: 'How many past days, default 30' } } } },
   { name: 'web_search', description: 'Search the web for current information (news, prices, opening hours, facts, products, how-tos). Returns titles, links and snippets. Follow up with open_webpage to read a result.',
@@ -170,10 +179,32 @@ async function runTool(u, name, a) {
     case 'log_expense': {
       const e = { id: id(), amount: Math.round(+a.amount * 100) / 100, category: String(a.category || 'other').toLowerCase(), note: a.note || '', date: (a.date || now()).slice(0, 10) };
       if (!(e.amount > 0)) return { error: 'amount must be positive' };
-      u.expenses.push(e); return { logged: e, currency: u.settings.currency };
+      u.expenses.push(e); const bud = (u.budgets || {})[e.category], spentM = monthSpend(u)[e.category] || 0;
+      return { logged: e, currency: u.settings.currency, ...(bud ? { budget: bud, spent_this_month: spentM, budget_note: spentM > bud ? 'Over this month\'s budget: tell the user kindly.' : spentM > bud * .8 ? 'Over 80% of this month\'s budget: mention it.' : '' } : {}) };
     }
     case 'spending_summary':
       return summary(u, +a.days || 30);
+    case 'set_goal': {
+      const steps = (Array.isArray(a.steps) ? a.steps : []).map(x => ({ text: String(x).slice(0, 200), done: false })).filter(x => x.text).slice(0, 12);
+      if (!a.title || !steps.length) return { error: 'a goal needs a title and at least one step' };
+      const g = { id: id(), title: String(a.title).slice(0, 160), steps, target: a.target_date ? String(a.target_date).slice(0, 10) : '', checkin: ['daily', 'weekly', 'none'].includes(a.checkin) ? a.checkin : 'weekly', status: 'active', at: now() };
+      (u.goals = u.goals || []).push(g); return { created: g };
+    }
+    case 'update_goal': {
+      const g = (u.goals || []).find(x => x.id === a.goal_id); if (!g) return { error: 'no such goal' };
+      if (a.step) { const st = g.steps[+a.step - 1]; if (!st) return { error: 'no such step' }; st.done = a.done !== false; }
+      if (Array.isArray(a.add_steps)) a.add_steps.slice(0, 8).forEach(x => g.steps.push({ text: String(x).slice(0, 200), done: false }));
+      if (['active', 'achieved', 'dropped'].includes(a.status)) g.status = a.status;
+      if (g.steps.length && g.steps.every(x => x.done) && g.status === 'active') g.status = 'achieved';
+      return { goal: g };
+    }
+    case 'list_goals':
+      return { goals: (u.goals || []).filter(g => g.status === 'active').concat((u.goals || []).filter(g => g.status !== 'active').slice(-5)) };
+    case 'set_budget': {
+      const c = String(a.category || '').toLowerCase().trim().slice(0, 40); if (!c) return { error: 'category needed' };
+      u.budgets = u.budgets || {}; if (+a.amount > 0) u.budgets[c] = Math.round(+a.amount * 100) / 100; else delete u.budgets[c];
+      return { budgets: u.budgets, month: monthSpend(u) };
+    }
     case 'request_approval': {
       const p = { id: id(), kind: a.kind || 'other', title: a.title, to: a.to || '', subject: a.subject || '', body: a.body || '', amount: a.amount ?? null, status: 'pending', at: now() };
       u.approvals.push(p);
@@ -289,12 +320,13 @@ function saveShot(user, buf) {
   return '/api/shots/' + name;
 }
 
+function monthSpend(u) { const m = localParts(u.settings.timezone).day.slice(0, 7), by = {}; for (const e of u.expenses) if (e.date.slice(0, 7) === m) by[e.category] = Math.round(((by[e.category] || 0) + e.amount) * 100) / 100; return by; }
 function summary(u, days) {
   const from = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
   const by = {}; let total = 0;
   for (const e of u.expenses) if (e.date >= from) { by[e.category] = (by[e.category] || 0) + e.amount; total += e.amount; }
   for (const k in by) by[k] = Math.round(by[k] * 100) / 100;
-  return { days, currency: u.settings.currency, total: Math.round(total * 100) / 100, by_category: by };
+  return { days, currency: u.settings.currency, total: Math.round(total * 100) / 100, by_category: by, budgets: u.budgets || {}, this_month: monthSpend(u) };
 }
 
 function systemPrompt(u) {
@@ -304,7 +336,7 @@ function systemPrompt(u) {
     `You are Aria, ${u.name}'s personal AI agent. You don't just answer — you get things done: keep track of their life, remember what matters, manage to-dos and reminders, track spending, and prepare emails, messages, bookings and purchases for their approval.`,
     `Talk like a capable friend texting: warm, short, plain. Use the user's language. Use markdown lists only when they help.`,
     `${mychrome.online(u) ? 'The user\'s OWN Chrome is connected (mychrome_open, mychrome_click, mychrome_type, mychrome_read, mychrome_scroll, mychrome_back): use it for anything needing their sign-ins (their orders, accounts, dashboards, web Gmail) and when they say "in my Chrome". ' : 'The user has not connected their own Chrome; if a task needs their sign-ins, tell them to add the Aria helper in Settings → Your own Chrome. '}You have your own Chrome browser (browser_open, browser_click, browser_type, browser_scroll, browser_back): use it when a site needs clicking, searching or forms, or when the user asks you to open a site — the user sees a screenshot of each step. In the user's own Chrome you never press buy/pay/send/delete/confirm buttons and only type text the user wrote; for those, use request_approval and let them tap. Never enter passwords, card numbers or personal IDs; for payments or sign-ups prepare everything and use request_approval. You can also search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
-    `Rules: When the user shares a lasting fact about themselves, save it with remember. When they mention something to do or a time, create a task. When they mention spending, log it. For any action in the world (send, buy, book, pay, post), use request_approval with a complete draft, then tell them it is waiting for their tap. Never pretend you sent, bought or booked something. If you need a detail (recipient, date, amount), ask one short question.`,
+    `Rules: When the user shares a lasting fact about themselves, save it with remember. When they mention something to do or a time, create a task. When they mention spending, log it. When they share a bigger goal (fitness, savings, learning, a project, a trip), make an action plan with set_goal and offer to put the first step on their to-do list; when they report progress, tick it off with update_goal. When they want to spend less on something, set_budget. For any action in the world (send, buy, book, pay, post), use request_approval with a complete draft, then tell them it is waiting for their tap. Never pretend you sent, bought or booked something. If you need a detail (recipient, date, amount), ask one short question.`,
     `Now: ${new Date().toLocaleString('en-GB', { timeZone: u.settings.timezone, dateStyle: 'full', timeStyle: 'short' })} (${u.settings.timezone}). Currency: ${u.settings.currency}.`,
     `What you know about ${u.name} (memory, with ids):\n${u.memory.map(m => `- [${m.id}] ${m.text}`).join('\n') || '- nothing yet'}`,
     `Open tasks:\n${open.map(t => `- [${t.id}] ${t.title}${t.due ? ' (due ' + t.due + ')' : ''}`).join('\n') || '- none'}`,
@@ -444,6 +476,10 @@ async function briefing(u) {
   lines.push(dueToday.length ? `**Today:**\n` + dueToday.map(t => `- ${t.title} · ${new Date(t.due).toLocaleTimeString('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit' })}`).join('\n') : 'Nothing scheduled today.');
   if (overdue.length) lines.push(`**Still open from before:**\n` + overdue.slice(0, 5).map(t => `- ${t.title}`).join('\n'));
   if (spent) lines.push(`Yesterday you spent **${cur}${spent.toFixed(2)}**.`);
+  const dow = new Date().getUTCDay(), gs = (u.goals || []).filter(g => g.status === 'active' && (g.checkin === 'daily' || (g.checkin === 'weekly' && dow === 1)));
+  if (gs.length) lines.push(`**Your goals:**\n` + gs.map(g => { const d = g.steps.filter(x => x.done).length, nx = g.steps.find(x => !x.done); return `- ${g.title} · ${d}/${g.steps.length} done${nx ? ` · next: ${nx.text}` : ''}`; }).join('\n'));
+  const ms = monthSpend(u), over = Object.entries(u.budgets || {}).filter(([c, b]) => (ms[c] || 0) > b * .8);
+  if (over.length) lines.push(`**Budgets:** ` + over.map(([c, b]) => `${c} ${cur}${(ms[c] || 0).toFixed(0)} of ${cur}${b}`).join(', '));
   if (u.google) {
     try { const r = await gmailSearch(u, 'is:unread newer_than:1d', 5);
       if (r.emails && r.emails.length) lines.push(`**New unread email:**\n` + r.emails.map(m => `- ${m.from.replace(/<.*>/, '').trim()}: ${m.subject}`).join('\n'));
@@ -497,7 +533,7 @@ function state(u) {
   return {
     name: u.name, email: u.email || '', settings: u.settings, memory: u.memory,
     tasks: u.tasks.filter(t => !t.done || Date.now() - Date.parse(t.at) < 7 * 864e5),
-    expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30),
+    expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30), goals: (u.goals || []).filter(g => g.status === 'active' || Date.now() - Date.parse(g.at) < 30 * 864e5),
     approvals: u.approvals.slice(-30).reverse(),
     notifications: [...new Map(u.notifications.filter(n => !n.read).map(n => [n.text, n])).values()].slice(-5),
     chats: Object.values(u.chats).sort((a, b) => b.updated.localeCompare(a.updated)).map(chatMeta),
@@ -666,6 +702,8 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'DELETE') u.tasks = u.tasks.filter(x => x !== t); else t.done = !!b.done;
         save(); return send(res, 200, state(u));
       }
+      if ((m = p.match(/^\/api\/goals\/(\w+)$/)) && req.method === 'POST') { const r = await runTool(u, 'update_goal', { goal_id: m[1], ...b }); if (r.error) return send(res, 400, { error: r.error }); save(); return send(res, 200, state(u)); }
+      if (p === '/api/budgets' && req.method === 'POST') { const r = await runTool(u, 'set_budget', b); if (r.error) return send(res, 400, { error: r.error }); save(); return send(res, 200, state(u)); }
       if ((m = p.match(/^\/api\/expenses\/(\w+)$/)) && req.method === 'DELETE') {
         u.expenses = u.expenses.filter(x => x.id !== m[1]); save(); return send(res, 200, state(u));
       }

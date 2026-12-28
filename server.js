@@ -544,9 +544,15 @@ function body(req) {
   });
 }
 function chatMeta(c) { return { id: c.id, title: c.title, inbox: !!c.inbox, updated: c.updated }; }
+// ---------- calendar feed: reminders show up in Google, Apple or Outlook calendar, free, with an alert ----------
+const icsEsc = t => String(t || '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/([,;])/g, '\\$1');
+const icsDate = d => new Date(d).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+function icsFor(u) { const now = icsDate(Date.now()), L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Aria//Reminders//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:Aria reminders', 'REFRESH-INTERVAL;VALUE=DURATION:PT1H', 'X-PUBLISHED-TTL:PT1H'];
+  for (const t of u.tasks.filter(t => t.due && !t.done && Date.parse(t.due) > Date.now() - 30 * 864e5).slice(-300)) L.push('BEGIN:VEVENT', 'UID:' + t.id + '@aria', 'DTSTAMP:' + now, 'DTSTART:' + icsDate(t.due), 'DURATION:PT15M', 'SUMMARY:' + icsEsc(t.title), 'DESCRIPTION:' + icsEsc('Reminder from Aria'), 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsEsc(t.title), 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  L.push('END:VCALENDAR'); return L.map(l => l.length > 74 ? l.match(/.{1,73}/g).join('\r\n ') : l).join('\r\n') + '\r\n'; }
 function state(u) {
   return {
-    name: u.name, email: u.email || '', settings: u.settings, memory: u.memory, channels: channels(), phone: u.phone ? { number: u.phone.number, verified: !!u.phone.verified, via: u.phone.via } : null,
+    name: u.name, email: u.email || '', settings: u.settings, cal: u.calToken ? (PUBLIC_URL || '') + '/cal/' + u.calToken + '.ics' : null, memory: u.memory, channels: channels(), phone: u.phone ? { number: u.phone.number, verified: !!u.phone.verified, via: u.phone.via } : null,
     tasks: u.tasks.filter(t => !t.done || Date.now() - Date.parse(t.at) < 7 * 864e5),
     expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30), goals: (u.goals || []).filter(g => g.status === 'active' || Date.now() - Date.parse(g.at) < 30 * 864e5),
     approvals: u.approvals.slice(-30).reverse(),
@@ -568,6 +574,8 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' https://saintmichael-apps.shipvolta.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://saintmichael-apps.shipvolta.com; connect-src 'self' https://saintmichael-apps.shipvolta.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     let m0;
+    if ((m0 = p.match(/^\/cal\/([\w-]{20,})\.ics$/)) && req.method === 'GET') { const u = Object.values(db.users).find(x => x.calToken === m0[1]); if (!u) { res.writeHead(404); return res.end('Not found'); }
+      res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': 'inline; filename="aria.ics"' }); return res.end(icsFor(u)); }
     if (p.startsWith('/api/')) {
       const b = req.method === 'POST' ? await body(req) : {};
       if (p === '/api/health') return send(res, 200, { ok: true, ai: !!MM_KEY, model: MM_MODEL, browser: browser.available() });
@@ -681,6 +689,7 @@ const server = http.createServer(async (req, res) => {
         if (hash(String(b.code || '').trim(), u.salt) !== ph.code) { save(); return send(res, 400, { error: 'Wrong code.' }); }
         ph.verified = true; delete ph.code; u.settings.remindVia = ph.via; save(); return send(res, 200, state(u)); }
       if (p === '/api/phone/remove' && req.method === 'POST') { u.phone = null; if (['sms', 'whatsapp'].includes(u.settings.remindVia)) u.settings.remindVia = 'app'; save(); return send(res, 200, state(u)); }
+      if (p === '/api/calendar' && req.method === 'POST') { if (b.off) delete u.calToken; else if (!u.calToken || b.reset) u.calToken = crypto.randomBytes(18).toString('base64url'); save(); return send(res, 200, state(u)); }
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();
         if (typeof b.briefing === 'boolean') u.settings.briefing = b.briefing; if (typeof b.briefOut === 'boolean') u.settings.briefOut = b.briefOut;

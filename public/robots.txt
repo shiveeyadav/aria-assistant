@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://aria.shipvolta.com/sitemap.xml

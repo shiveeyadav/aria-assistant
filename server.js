@@ -588,7 +588,7 @@ const server = http.createServer(async (req, res) => {
         const now = Date.now(), h = (voiceHits.get(vu.name) || []).filter(t => now - t < 36e5); if (h.length >= 200) return send(res, 429, { error: 'You have talked a lot this hour. Try again a bit later.' }); h.push(now); voiceHits.set(vu.name, h);
         let buf; try { buf = await rawBody(req, 12e6); } catch (e) { return send(res, 413, { error: 'That recording is too long. Keep it under a minute.' }); }
         if (buf.length < 2000 || buf.slice(0, 4).toString() !== 'RIFF') return send(res, 400, { error: 'I could not hear anything. Try again.' });
-        try { const lang = (vu.settings.voiceLang || '').slice(0, 5); const text = await transcribe(buf, lang && lang !== 'auto' ? lang.split('-')[0] : ''); return send(res, 200, { text }); } catch (e) { console.error('voice', e.message); return send(res, 502, { error: 'I could not understand that. Try again.' }); } }
+        try { const lang = (vu.settings.voiceLang || '').slice(0, 5); let text = await transcribe(buf, lang && lang !== 'auto' ? lang.split('-')[0] : ''); if (!/[\p{L}\p{N}]/u.test(text)) text = ''; return send(res, 200, { text }); } catch (e) { console.error('voice', e.message); return send(res, 502, { error: 'I could not understand that. Try again.' }); } }
       const b = req.method === 'POST' ? await body(req) : {};
       if (p === '/api/health') return send(res, 200, { ok: true, ai: !!MM_KEY, model: MM_MODEL, browser: browser.available() });
       if (p === '/api/register' || p === '/api/login') {

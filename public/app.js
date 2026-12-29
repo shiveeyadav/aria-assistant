@@ -50,7 +50,7 @@ async function boot() {
   $('#meName').textContent = S.name;
   $('#aiBadge').classList.toggle('hidden', S.ai);
   try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz && tz !== S.settings.timezone) S = await api('/settings', { body: { timezone: tz } }); } catch (e) {}
-  renderSide(); renderPanel();
+  renderSide(); renderPanel(); micSetup();
   const gq = new URLSearchParams(location.search).get('google');
   if (gq) { toast(gq === 'connected' ? 'Gmail connected' : gq); history.replaceState(null, '', '/'); showTab('settings'); }
   const first = S.chats.find(c => !c.inbox) || S.chats[0];
@@ -169,6 +169,7 @@ function renderPanel() {
   $('#dList').innerHTML = dv.map(d => `<li><div class="grow">${esc(d.name)}<small class="${d.online ? 'due' : 'late'}">${d.online ? 'Online' : 'Offline'}</small></div>${d.online ? `<button class="chip" data-dtest="1">Test</button>` : ''}<button class="del" data-drm="${d.id}" aria-label="Remove">×</button></li>`).join('');
 
   $('#briefOn').checked = S.settings.briefing !== false;
+  $('#voiceLang').value = S.settings.voiceLang || 'auto'; $('#voiceNote').textContent = S.voice ? 'Talk in any language, or mix them like Hinglish. Aria understands it and answers in the same language, out loud.' : 'Talking uses your browser, so pick the language you speak.';
   const CH = S.channels || {}, via = S.settings.remindVia || 'app';
   [...$('#remVia').options].forEach(o => { o.disabled = o.value !== 'app' && !CH[o.value]; o.textContent = o.textContent.replace(/ \(not set up\)$/, '') + (o.value !== 'app' && !CH[o.value] ? ' (not set up)' : ''); });
   $('#remVia').value = via; $('#briefOut').checked = !!S.settings.briefOut; $('#briefOut').disabled = via === 'app';
@@ -193,6 +194,7 @@ function renderPanel() {
   $('#briefStop').onclick = () => { speechSynthesis.cancel(); $('#briefStop').hidden = true; };
   $('#accEmail').value = S.email || ''; $('#emailNote').textContent = S.email ? 'Password resets go to this e-mail.' : '⚠ Add your e-mail so you can reset your password if you forget it.';
   $('#accEmailSave').onclick = async () => { try { S = await api('/settings', { body: { email: $('#accEmail').value } }); toast('E-mail saved'); $('#emailNote').textContent = 'Password resets go to this e-mail.'; } catch (e) { toast(e.message); } };
+  $('#voiceLang').onchange = async e => { try { S = await api('/settings', { body: { voiceLang: e.target.value } }); toast('Saved'); } catch (err) { toast(err.message); } };
   $('#briefOn').onchange = async e => { try { S = await api('/settings', { body: { briefing: e.target.checked } }); toast(e.target.checked ? 'Morning briefing on' : 'Morning briefing off'); } catch (err) { toast(err.message); } };
 
   $('#memList').innerHTML = S.memory.slice().reverse().map(x => `<li><div class="grow">${esc(x.text)}</div><button class="del" data-delmem="${x.id}" aria-label="Forget">×</button></li>`).join('') || '<li class="empty">Nothing yet. Aria saves facts you share, like your partner\'s name or your gym days.</li>';
@@ -225,15 +227,47 @@ document.getElementById('panel').addEventListener('click', async e => {
 document.addEventListener('click', async e => { const g = e.target.closest('[data-goal]'); if (g) { S = await api('/goals/' + g.dataset.goal, { body: { step: +g.dataset.step, done: g.dataset.done === '1' } }); renderPanel(); }
   const d = e.target.closest('[data-delbud]'); if (d) { S = await api('/budgets', { body: { category: d.dataset.delbud, amount: 0 } }); renderPanel(); } });
 $('#budForm').onsubmit = async e => { e.preventDefault(); try { S = await api('/budgets', { body: { category: $('#budCat').value, amount: +$('#budAmt').value } }); $('#budCat').value = $('#budAmt').value = ''; renderPanel(); toast('Budget saved'); } catch (er) { toast(er.message); } };
-// voice: talk to Aria (browser speech recognition) and hear replies (speech synthesis)
-const SR = window.SpeechRecognition || window.webkitSpeechRecognition; let rec = null, speakNext = false;
-if (SR) { $('#micBtn').classList.remove('hidden'); $('#micBtn').onclick = () => {
-  if (rec) { rec.stop(); return; } rec = new SR(); rec.lang = navigator.language || 'en-GB'; rec.interimResults = true; rec.continuous = false; $('#micBtn').classList.add('on'); const before = input.value;
+// voice: talk to Aria in any language. With the server's speech service we record, send the audio, and Whisper works out the language
+// by itself (Hindi, Hinglish, Spanish, Tamil… even mixed). Without it we fall back to the browser's own recognition.
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition; let rec = null, speakNext = false, voiceLang = null;
+const canRecord = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && (window.AudioContext || window.webkitAudioContext));
+function micSetup() { const btn = $('#micBtn'); if (!(S && S.voice && canRecord()) && !SR) return; btn.classList.remove('hidden'); }
+function wav(chunks, rate) { const n = chunks.reduce((a, c) => a + c.length, 0), out = new DataView(new ArrayBuffer(44 + n * 2)); let o = 0; const w = s => { for (const ch of s) out.setUint8(o++, ch.charCodeAt(0)); };
+  w('RIFF'); out.setUint32(o, 36 + n * 2, true); o += 4; w('WAVEfmt '); out.setUint32(o, 16, true); o += 4; out.setUint16(o, 1, true); o += 2; out.setUint16(o, 1, true); o += 2; out.setUint32(o, rate, true); o += 4; out.setUint32(o, rate * 2, true); o += 4; out.setUint16(o, 2, true); o += 2; out.setUint16(o, 16, true); o += 2; w('data'); out.setUint32(o, n * 2, true); o += 4;
+  for (const c of chunks) for (let i = 0; i < c.length; i++) { const v = Math.max(-1, Math.min(1, c[i])); out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true); o += 2; } return new Blob([out], { type: 'audio/wav' }); }
+async function recordTurn() { // records until you stop talking (1.6 s of quiet) or tap again; max 60 s
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }), AC = window.AudioContext || window.webkitAudioContext, ac = new AC({ sampleRate: 16000 }), src = ac.createMediaStreamSource(stream), node = ac.createScriptProcessor(4096, 1, 1), chunks = [];
+  let spoke = false, quiet = 0, done; const finished = new Promise(r => done = r), t0 = Date.now();
+  node.onaudioprocess = e => { const d = e.inputBuffer.getChannelData(0); chunks.push(new Float32Array(d)); let sum = 0; for (let i = 0; i < d.length; i += 4) sum += d[i] * d[i]; const lvl = Math.sqrt(sum / (d.length / 4));
+    $('#micBtn').style.setProperty('--lvl', Math.min(1, lvl * 12).toFixed(2)); if (lvl > 0.02) { spoke = true; quiet = 0; } else if (spoke) quiet += d.length / ac.sampleRate;
+    if ((spoke && quiet > 1.6) || Date.now() - t0 > 60000 || (!spoke && Date.now() - t0 > 8000)) done(); };
+  src.connect(node); node.connect(ac.destination); rec = { stop: () => done() }; await finished;
+  node.disconnect(); src.disconnect(); stream.getTracks().forEach(t => t.stop()); const rate = ac.sampleRate; ac.close(); rec = null; return spoke ? wav(chunks, rate) : null; }
+$('#micBtn').onclick = async () => { const btn = $('#micBtn'); if (rec) { rec.stop(); return; } if (busy) return; speechSynthesis && speechSynthesis.cancel();
+  if (S && S.voice && canRecord()) { btn.classList.add('on'); const before = input.value; input.placeholder = 'Listening… speak in any language';
+    try { const audio = await recordTurn(); btn.classList.remove('on'); input.placeholder = 'Message Aria…'; if (!audio) return toast('I did not hear anything. Tap the mic and talk.');
+      btn.classList.add('wait'); input.placeholder = 'Understanding…'; const r = await fetch('/api/voice', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'audio/wav' }, body: audio }); const j = await r.json().catch(() => ({}));
+      btn.classList.remove('wait'); input.placeholder = 'Message Aria…'; if (!r.ok) throw new Error(j.error || 'I could not understand that.'); if (!j.text) return toast('I did not catch that. Try again.');
+      input.value = (before ? before + ' ' : '') + j.text; voiceLang = langOf(j.text); speakNext = true; sendMsg(); }
+    catch (e) { btn.classList.remove('on', 'wait'); input.placeholder = 'Message Aria…'; rec = null; toast(/denied|NotAllowed|Permission/i.test(e.name + e.message) ? 'Allow the microphone to talk to Aria' : e.message); } return; }
+  rec = new SR(); const pick = S && S.settings.voiceLang && S.settings.voiceLang !== 'auto' ? S.settings.voiceLang : navigator.language || 'en-GB'; rec.lang = pick; rec.interimResults = true; rec.continuous = false; btn.classList.add('on'); const before = input.value;
   rec.onresult = ev => { input.value = (before ? before + ' ' : '') + [...ev.results].map(r => r[0].transcript).join(''); };
-  rec.onend = () => { $('#micBtn').classList.remove('on'); rec = null; if (input.value.trim()) { speakNext = true; sendMsg(); } };
+  rec.onend = () => { btn.classList.remove('on'); rec = null; if (input.value.trim()) { voiceLang = pick; speakNext = true; sendMsg(); } };
   rec.onerror = ev => { if (ev.error === 'not-allowed') toast('Allow the microphone to talk to Aria'); };
-  rec.start(); }; }
-function speak(text) { if (!('speechSynthesis' in window) || !text) return; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text.replace(/[*_`#>\[\]]/g, '').replace(/https?:\/\/\S+/g, 'a link').slice(0, 3000)); u.lang = navigator.language || 'en-GB'; speechSynthesis.speak(u); }
+  rec.start(); };
+// which language a text is in, so it is read aloud by a voice that speaks it
+const SCRIPTS = [[/[\u0900-\u097f]/, 'hi-IN'], [/[\u0980-\u09ff]/, 'bn-IN'], [/[\u0a00-\u0a7f]/, 'pa-IN'], [/[\u0a80-\u0aff]/, 'gu-IN'], [/[\u0b80-\u0bff]/, 'ta-IN'], [/[\u0c00-\u0c7f]/, 'te-IN'], [/[\u0c80-\u0cff]/, 'kn-IN'], [/[\u0d00-\u0d7f]/, 'ml-IN'], [/[\u0600-\u06ff]/, 'ar'], [/[\u0590-\u05ff]/, 'he-IL'],
+  [/[\u3040-\u30ff]/, 'ja-JP'], [/[\uac00-\ud7af]/, 'ko-KR'], [/[\u4e00-\u9fff]/, 'zh-CN'], [/[\u0400-\u04ff]/, 'ru-RU'], [/[\u0370-\u03ff]/, 'el-GR'], [/[\u0e00-\u0e7f]/, 'th-TH']];
+const WORDS = { 'es-ES': /\b(que|de|el|la|los|por|para|una|está|cómo|gracias|hola|mañana)\b/g, 'fr-FR': /\b(le|la|les|des|est|une|pour|avec|vous|je|bonjour|merci|demain)\b/g, 'de-DE': /\b(der|die|das|und|ist|nicht|ich|mit|für|bitte|danke|morgen)\b/g,
+  'it-IT': /\b(il|che|della|per|sono|una|grazie|ciao|domani|non)\b/g, 'pt-BR': /\b(não|você|obrigad[oa]|olá|amanhã|uma|com|para|está)\b/g, 'nl-NL': /\b(het|een|niet|ik|je|bedankt|morgen|wat|voor)\b/g, 'id-ID': /\b(saya|anda|tidak|terima|kasih|besok|dan|yang|ini)\b/g,
+  'tr-TR': /\b(ve|bir|bu|için|teşekkür|yarın|ben|sen)\b/g, 'hi-Latn': /\b(hai|hain|kya|kar|karo|nahi|nahin|mujhe|mera|meri|aur|kal|aaj|bhi|tum|aap|kaise|kuch)\b/g };
+function langOf(text) { for (const [re, l] of SCRIPTS) if (re.test(text)) return l; const t = ' ' + text.toLowerCase() + ' '; let best = null, n = 1;
+  for (const [l, re] of Object.entries(WORDS)) { const k = (t.match(re) || []).length; if (k > n) { n = k; best = l; } } return best === 'hi-Latn' ? 'en-IN' : best || null; }
+function voiceFor(lang) { const vs = speechSynthesis.getVoices(), base = lang.split('-')[0]; return vs.find(v => v.lang === lang) || vs.find(v => v.lang.replace('_', '-').startsWith(base + '-')) || vs.find(v => v.lang.startsWith(base)) || null; }
+function speak(text) { if (!('speechSynthesis' in window) || !text) return; speechSynthesis.cancel(); const clean = text.replace(/[*_`#>\[\]]/g, '').replace(/https?:\/\/\S+/g, ' ').slice(0, 3000);
+  const fixed = S && S.settings.voiceLang && S.settings.voiceLang !== 'auto' ? S.settings.voiceLang : null, lang = langOf(clean) || fixed || voiceLang || navigator.language || 'en-GB';
+  const u = new SpeechSynthesisUtterance(clean); u.lang = lang; const v = voiceFor(lang); if (v) u.voice = v; speechSynthesis.speak(u); }
+if ('speechSynthesis' in window) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); }
 $('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#taskTitle').value.trim(); if (!title) return; const v = $('#taskDue').value; S = await api('/tasks', { body: { title, due: v ? new Date(v).toISOString() : undefined } }); $('#taskTitle').value = ''; $('#taskDue').value = ''; renderPanel(); };
 $('#memForm').onsubmit = async e => { e.preventDefault(); const text = $('#memText').value.trim(); if (!text) return; S = await api('/memory', { body: { text } }); $('#memText').value = ''; renderPanel(); };
 

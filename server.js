@@ -334,7 +334,7 @@ function systemPrompt(u) {
   const pend = u.approvals.filter(p => p.status === 'pending');
   return [
     `You are Aria, ${u.name}'s personal AI agent. You don't just answer — you get things done: keep track of their life, remember what matters, manage to-dos and reminders, track spending, and prepare emails, messages, bookings and purchases for their approval.`,
-    `Talk like a capable friend texting: warm, short, plain. Use the user's language. Use markdown lists only when they help.`,
+    `Talk like a capable friend texting: warm, short, plain. Always reply in the same language and script as the user's latest message: Hindi in Devanagari gets Hindi in Devanagari, Hinglish (Hindi in Latin letters) gets Hinglish, Spanish gets Spanish, and so on, even if earlier messages were in another language. Use markdown lists only when they help.`,
     `${mychrome.online(u) ? 'The user\'s OWN Chrome is connected (mychrome_open, mychrome_click, mychrome_type, mychrome_read, mychrome_scroll, mychrome_back): use it for anything needing their sign-ins (their orders, accounts, dashboards, web Gmail) and when they say "in my Chrome". ' : 'The user has not connected their own Chrome; if a task needs their sign-ins, tell them to add the Aria helper in Settings → Your own Chrome. '}You have your own Chrome browser (browser_open, browser_click, browser_type, browser_scroll, browser_back): use it when a site needs clicking, searching or forms, or when the user asks you to open a site — the user sees a screenshot of each step. In the user's own Chrome you never press buy/pay/send/delete/confirm buttons and only type text the user wrote; for those, use request_approval and let them tap. Never enter passwords, card numbers or personal IDs; for payments or sign-ups prepare everything and use request_approval. You can also search the web (web_search) and read pages (open_webpage) — use them for anything current instead of guessing. ${u.google ? `Gmail is connected (${u.google.email}): use gmail_search / gmail_read to check their mail; to send an email use request_approval kind email with to, subject and body — it is sent from their Gmail when they tap Approve.` : 'Gmail is not connected yet; if they ask about email, tell them to tap Connect Gmail in the Settings tab.'}`,
     `Rules: When the user shares a lasting fact about themselves, save it with remember. When they mention something to do or a time, create a task. When they mention spending, log it. When they share a bigger goal (fitness, savings, learning, a project, a trip), make an action plan with set_goal and offer to put the first step on their to-do list; when they report progress, tick it off with update_goal. When they want to spend less on something, set_budget. For any action in the world (send, buy, book, pay, post), use request_approval with a complete draft, then tell them it is waiting for their tap. Never pretend you sent, bought or booked something. If you need a detail (recipient, date, amount), ask one short question.`,
     `Now: ${new Date().toLocaleString('en-GB', { timeZone: u.settings.timezone, dateStyle: 'full', timeStyle: 'short' })} (${u.settings.timezone}). Currency: ${u.settings.currency}.`,
@@ -457,6 +457,13 @@ async function agent(u, chat, userText) {
 // ---------- reminders outside the app: e-mail (Resend), SMS or WhatsApp (Twilio) ----------
 const TW_SID = process.env.TWILIO_ACCOUNT_SID || '', TW_TOKEN = process.env.TWILIO_AUTH_TOKEN || '', TW_SMS = process.env.TWILIO_SMS_FROM || '', TW_WA = process.env.TWILIO_WHATSAPP_FROM || '';
 const TW_API = (process.env.TWILIO_API || 'https://api.twilio.com/2010-04-01/').replace(/\/?$/, '/');
+// ---------- voice: speech to text in 50+ languages (Whisper on Telnyx, language detected automatically) ----------
+const TELNYX = process.env.TELNYX_API_KEY || '', STT_URL = process.env.STT_URL || 'https://api.telnyx.com/v2/ai/audio/transcriptions', STT_MODEL = process.env.STT_MODEL || 'openai/whisper-large-v3-turbo';
+const voiceHits = new Map();
+function rawBody(req, max) { return new Promise((ok, bad) => { const ch = []; let n = 0; req.on('data', d => { n += d.length; if (n > max) { bad(Object.assign(new Error('too big'), { code: 413 })); req.destroy(); } else ch.push(d); }); req.on('end', () => ok(Buffer.concat(ch))); req.on('error', bad); }); }
+async function transcribe(buf, lang) { const fd = new FormData(); fd.append('model', STT_MODEL); fd.append('file', new Blob([buf], { type: 'audio/wav' }), 'speech.wav'); if (lang) fd.append('language', lang);
+  const r = await fetch(STT_URL, { method: 'POST', headers: { Authorization: 'Bearer ' + TELNYX }, body: fd, signal: AbortSignal.timeout(45000) }); const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((j.errors && j.errors[0] && (j.errors[0].detail || j.errors[0].title)) || j.error || 'Speech service error ' + r.status); return String(j.text || '').trim(); }
 const channels = () => ({ email: !!RESEND, sms: !!(TW_SID && TW_TOKEN && TW_SMS), whatsapp: !!(TW_SID && TW_TOKEN && TW_WA) });
 async function twilioSend(via, to, body) { const from = via === 'whatsapp' ? 'whatsapp:' + TW_WA.replace(/^whatsapp:/, '') : TW_SMS;
   const r = await fetch(TW_API + 'Accounts/' + TW_SID + '/Messages.json', { method: 'POST', headers: { Authorization: 'Basic ' + Buffer.from(TW_SID + ':' + TW_TOKEN).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -552,7 +559,7 @@ function icsFor(u) { const now = icsDate(Date.now()), L = ['BEGIN:VCALENDAR', 'V
   L.push('END:VCALENDAR'); return L.map(l => l.length > 74 ? l.match(/.{1,73}/g).join('\r\n ') : l).join('\r\n') + '\r\n'; }
 function state(u) {
   return {
-    name: u.name, email: u.email || '', settings: u.settings, cal: u.calToken ? (PUBLIC_URL || '') + '/cal/' + u.calToken + '.ics' : null, memory: u.memory, channels: channels(), phone: u.phone ? { number: u.phone.number, verified: !!u.phone.verified, via: u.phone.via } : null,
+    name: u.name, email: u.email || '', settings: u.settings, voice: !!TELNYX, cal: u.calToken ? (PUBLIC_URL || '') + '/cal/' + u.calToken + '.ics' : null, memory: u.memory, channels: channels(), phone: u.phone ? { number: u.phone.number, verified: !!u.phone.verified, via: u.phone.via } : null,
     tasks: u.tasks.filter(t => !t.done || Date.now() - Date.parse(t.at) < 7 * 864e5),
     expenses: u.expenses.slice(-50).reverse(), money: summary(u, 30), goals: (u.goals || []).filter(g => g.status === 'active' || Date.now() - Date.parse(g.at) < 30 * 864e5),
     approvals: u.approvals.slice(-30).reverse(),
@@ -577,6 +584,11 @@ const server = http.createServer(async (req, res) => {
     if ((m0 = p.match(/^\/cal\/([\w-]{20,})\.ics$/)) && req.method === 'GET') { const u = Object.values(db.users).find(x => x.calToken === m0[1]); if (!u) { res.writeHead(404); return res.end('Not found'); }
       res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': 'inline; filename="aria.ics"' }); return res.end(icsFor(u)); }
     if (p.startsWith('/api/')) {
+      if (p === '/api/voice' && req.method === 'POST') { const vu = userByToken(req); if (!vu) return send(res, 401, { error: 'Please log in again' }); if (!TELNYX) return send(res, 503, { error: 'Voice is not switched on yet.' });
+        const now = Date.now(), h = (voiceHits.get(vu.name) || []).filter(t => now - t < 36e5); if (h.length >= 200) return send(res, 429, { error: 'You have talked a lot this hour. Try again a bit later.' }); h.push(now); voiceHits.set(vu.name, h);
+        let buf; try { buf = await rawBody(req, 12e6); } catch (e) { return send(res, 413, { error: 'That recording is too long. Keep it under a minute.' }); }
+        if (buf.length < 2000 || buf.slice(0, 4).toString() !== 'RIFF') return send(res, 400, { error: 'I could not hear anything. Try again.' });
+        try { const lang = (vu.settings.voiceLang || '').slice(0, 5); const text = await transcribe(buf, lang && lang !== 'auto' ? lang.split('-')[0] : ''); return send(res, 200, { text }); } catch (e) { console.error('voice', e.message); return send(res, 502, { error: 'I could not understand that. Try again.' }); } }
       const b = req.method === 'POST' ? await body(req) : {};
       if (p === '/api/health') return send(res, 200, { ok: true, ai: !!MM_KEY, model: MM_MODEL, browser: browser.available() });
       if (p === '/api/register' || p === '/api/login') {
@@ -692,6 +704,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/calendar' && req.method === 'POST') { if (b.off) delete u.calToken; else if (!u.calToken || b.reset) u.calToken = crypto.randomBytes(18).toString('base64url'); save(); return send(res, 200, state(u)); }
       if (p === '/api/settings' && req.method === 'POST') {
         if (b.currency) u.settings.currency = String(b.currency).slice(0, 3).toUpperCase();
+        if (b.voiceLang !== undefined) u.settings.voiceLang = /^(auto|[a-z]{2}(-[A-Z]{2})?)$/.test(String(b.voiceLang)) ? String(b.voiceLang) : 'auto';
         if (typeof b.briefing === 'boolean') u.settings.briefing = b.briefing; if (typeof b.briefOut === 'boolean') u.settings.briefOut = b.briefOut;
         if (b.remindVia !== undefined) { const v = String(b.remindVia); if (!['app', 'email', 'sms', 'whatsapp'].includes(v)) return send(res, 400, { error: 'Unknown channel' });
           if (v !== 'app' && !channels()[v]) return send(res, 400, { error: 'That is not switched on on this server yet.' }); if (v === 'email' && !u.email) return send(res, 400, { error: 'Add your e-mail first.' });

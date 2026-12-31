@@ -78,7 +78,7 @@ const TOOLS = [
   { name: 'forget', description: 'Delete a memory by id when the user asks you to forget something or it is outdated.',
     parameters: { type: 'object', properties: { memory_id: { type: 'string' } }, required: ['memory_id'] } },
   { name: 'create_task', description: 'Create a to-do or reminder. If the user gives a time, set due as ISO 8601 with timezone offset. The user is reminded when it is due.',
-    parameters: { type: 'object', properties: { title: { type: 'string' }, due: { type: 'string', description: 'ISO 8601 date-time, optional' }, notes: { type: 'string' } }, required: ['title'] } },
+    parameters: { type: 'object', properties: { title: { type: 'string' }, due: { type: 'string', description: 'ISO 8601 date-time, optional' }, notes: { type: 'string' }, repeat: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'], description: 'Use when the user says every day / every weekday / every Monday / every month. Needs a due time.' } }, required: ['title'] } },
   { name: 'list_tasks', description: 'List the user\'s tasks and reminders.',
     parameters: { type: 'object', properties: { include_done: { type: 'boolean' } } } },
   { name: 'complete_task', description: 'Mark a task done.',
@@ -167,7 +167,8 @@ async function runTool(u, name, a) {
     case 'create_task': {
       let due = null;
       if (a.due) { const d = new Date(a.due); if (!isNaN(d)) due = d.toISOString(); }
-      const t = { id: id(), title: String(a.title).slice(0, 200), notes: a.notes || '', due, done: false, notified: false, at: now() };
+      const rep = ['daily', 'weekdays', 'weekly', 'monthly'].includes(a.repeat) && due ? a.repeat : '';
+      const t = { id: id(), title: String(a.title).slice(0, 200), notes: a.notes || '', due, ...(rep ? { repeat: rep } : {}), done: false, notified: false, at: now() };
       u.tasks.push(t); return { created: t };
     }
     case 'list_tasks':
@@ -481,6 +482,13 @@ function inbox(u) {
   if (!c) { c = { id: id(), title: 'From Aria', inbox: true, messages: [], updated: now() }; u.chats[c.id] = c; }
   return c;
 }
+// repeating reminders: the next time after this one (keeps the same clock time)
+function nextDue(iso, rep) { const d = new Date(iso);
+  if (rep === 'daily') d.setUTCDate(d.getUTCDate() + 1);
+  else if (rep === 'weekdays') { do d.setUTCDate(d.getUTCDate() + 1); while ([0, 6].includes(d.getUTCDay())); }
+  else if (rep === 'weekly') d.setUTCDate(d.getUTCDate() + 7);
+  else if (rep === 'monthly') { const day = d.getUTCDate(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + 1); d.setUTCDate(Math.min(day, new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate())); }
+  return d.toISOString(); }
 // ---------- morning briefing (8:00 in the user's time zone) ----------
 function localParts(tz, d = new Date()) {
   const f = new Intl.DateTimeFormat('en-GB', { timeZone: tz || 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false });
@@ -533,7 +541,8 @@ setInterval(() => {
     for (const t of u.tasks) {
       if (t.done || t.notified || !t.due || Date.parse(t.due) > t0) continue;
       t.notified = true; changed = true;
-      const text = `⏰ Reminder: **${t.title}**${t.notes ? ' — ' + t.notes : ''}`;
+      if (t.repeat) { let nx = nextDue(t.due, t.repeat); while (Date.parse(nx) <= t0) nx = nextDue(nx, t.repeat); t.due = nx; t.notified = false; } // comes back next time
+      const text = `⏰ Reminder: **${t.title}**${t.notes ? ' — ' + t.notes : ''}${t.repeat ? ' (repeats ' + t.repeat + ')' : ''}`;
       const c = inbox(u); c.messages.push({ role: 'assistant', content: text, at: now() }); c.updated = now();
       u.notifications.push({ id: id(), text: t.title, at: now(), read: false }); sendOut(u, `⏰ Reminder: ${t.title}${t.notes ? ' — ' + t.notes : ''}`, 'Reminder: ' + t.title);
     }

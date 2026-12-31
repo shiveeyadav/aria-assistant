@@ -142,7 +142,7 @@ function renderPanel() {
   const open = S.tasks.filter(t => !t.done).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
   const done = S.tasks.filter(t => t.done);
   const nowIso = new Date().toISOString();
-  $('#taskList').innerHTML = [...open, ...done].map(t => `<li class="${t.done ? 'done' : ''}"><button class="chk" data-task="${t.id}" data-done="${t.done ? 0 : 1}" aria-label="Toggle done"></button><div class="grow">${esc(t.title)}${t.due ? `<small class="${!t.done && t.due < nowIso ? 'late' : 'due'}">${when(t.due)}</small>` : ''}${t.notes ? `<small>${esc(t.notes)}</small>` : ''}</div><button class="del" data-deltask="${t.id}" aria-label="Delete">×</button></li>`).join('') || '<li class="empty">Nothing coming up. Tell Aria what you need to do.</li>';
+  $('#taskList').innerHTML = [...open, ...done].map(t => `<li class="${t.done ? 'done' : ''}"><button class="chk" data-task="${t.id}" data-done="${t.done ? 0 : 1}" aria-label="Toggle done"></button><div class="grow">${esc(t.title)}${t.due ? `<small class="${!t.done && t.due < nowIso ? 'late' : 'due'}">${when(t.due)}</small>` : ''}${t.notes ? `<small>${esc(t.notes)}</small>` : ''}${t.repeat ? `<small class="due">↻ ${({ daily: 'every day', weekdays: 'weekdays', weekly: 'every week', monthly: 'every month' })[t.repeat]}</small>` : ''}</div><button class="del" data-deltask="${t.id}" aria-label="Delete">×</button></li>`).join('') || '<li class="empty">Nothing coming up. Tell Aria what you need to do.</li>';
 
   const pend = S.approvals.filter(a => a.status === 'pending');
   $('#apCount').textContent = pend.length || '';
@@ -268,7 +268,7 @@ function speak(text) { if (!('speechSynthesis' in window) || !text) return; spee
   const fixed = S && S.settings.voiceLang && S.settings.voiceLang !== 'auto' ? S.settings.voiceLang : null, lang = langOf(clean) || fixed || voiceLang || navigator.language || 'en-GB';
   const u = new SpeechSynthesisUtterance(clean); u.lang = lang; const v = voiceFor(lang); if (v) u.voice = v; speechSynthesis.speak(u); }
 if ('speechSynthesis' in window) { speechSynthesis.getVoices(); speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices(); }
-$('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#taskTitle').value.trim(); if (!title) return; const v = $('#taskDue').value; S = await api('/tasks', { body: { title, due: v ? new Date(v).toISOString() : undefined } }); $('#taskTitle').value = ''; $('#taskDue').value = ''; renderPanel(); };
+$('#taskForm').onsubmit = async e => { e.preventDefault(); const title = $('#taskTitle').value.trim(); if (!title) return; const v = $('#taskDue').value; S = await api('/tasks', { body: { title, due: v ? new Date(v).toISOString() : undefined, repeat: $('#taskRep').value || undefined } }); $('#taskTitle').value = ''; $('#taskDue').value = ''; renderPanel(); };
 $('#memForm').onsubmit = async e => { e.preventDefault(); const text = $('#memText').value.trim(); if (!text) return; S = await api('/memory', { body: { text } }); $('#memText').value = ''; renderPanel(); };
 
 setInterval(async () => { if (!token || busy || document.hidden) return; try { S = await api('/state'); renderPanel(); } catch (e) {} }, 30000);
